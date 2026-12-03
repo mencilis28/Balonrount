@@ -1,1 +1,19 @@
+<!DOCTYPE html><html lang="tr"><head><meta charset="utf-8"><title>VALO3D</title><link rel="stylesheet" href="style.css"></head><body>
+<canvas id="c"></canvas>
+<div id="menu"><h1>VALO<span>3D</span></h1>
+<input id="name" placeholder="Oyuncu adı" maxlength="14" value="Ajan">
+<button id="bPractice">PRATİK YAP (ÇEVRİMDIŞI)</button><button id="bCreate">ODA KUR</button>
+<div class="row"><input id="code" placeholder="5 haneli kod" maxlength="5"><button id="bJoin">ODAYA KATIL</button></div><p id="err"></p></div>
+<div id="lobby" class="hide"><h2>LOBİ — Kod: <b id="lc"></b></h2><div id="pl"></div>
+<div class="row"><button id="tA">TAKIM A (Saldıran)</button><button id="tB">TAKIM B (Savunan)</button></div><button id="bReady">HAZIR</button></div>
+<div id="hud" class="hide"><div id="top"><span id="rn">1/5</span><span id="tm">0:00</span><span id="sc">0 - 0</span></div>
+<div id="ch"><i></i><i></i><i></i><i></i></div><div id="hit"></div><div id="msg"></div>
+<div id="bl">♥ <b id="hp">100</b> ◈ <b id="ar">0</b><br>₡ <b id="cr">800</b></div><div id="br"><b id="wn"></b><br><b id="am"></b></div></div>
+<div id="scope" class="hide"></div>
+<div id="buy" class="hide"><h2>SATIN ALMA (B)</h2><div id="bg"></div></div>
+<div id="board" class="hide"><table id="bt"></table></div>
+<div id="end" class="hide"><h1 id="et"></h1><pre id="es"></pre><button onclick="location.reload()">MENÜ / YENİDEN</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="/socket.io/socket.io.js" onerror="window.io=null"></script>
+<script src="js/proceduralAssets.js"></script><script src="js/map.js"></script><script src="js/weapons.js"></script><script src="js/network.js"></script><script src="js/main.js"></script></body></html>
 
