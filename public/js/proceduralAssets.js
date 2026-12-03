@@ -14,8 +14,8 @@ PA.audio=(()=>{let ctx,nb;const init=()=>{if(ctx)return;ctx=new (window.AudioCon
   const ga=ctx.createGain();ga.gain.setValueAtTime(g,ctx.currentTime);ga.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+dur);s.connect(fl).connect(ga).connect(ctx.destination);s.start();s.stop(ctx.currentTime+dur);};
  const osc=(f0,f1,dur,g,type='sine')=>{init();const o=ctx.createOscillator();o.type=type;o.frequency.setValueAtTime(f0,ctx.currentTime);o.frequency.exponentialRampToValueAtTime(f1,ctx.currentTime+dur);
   const ga=ctx.createGain();ga.gain.setValueAtTime(g,ctx.currentTime);ga.gain.exponentialRampToValueAtTime(.001,ctx.currentTime+dur);o.connect(ga).connect(ctx.destination);o.start();o.stop(ctx.currentTime+dur);};
- return{init,shot(id){const p={classic:[.15,2500,.4],sheriff:[.28,1500,.7],spectre:[.1,3500,.35],vandal:[.18,2000,.6],operator:[.5,900,.9],knife:[.12,6000,.15]}[id];
-  noise(p[0],p[1],p[2]);osc(180,40,p[0],p[2]*.6,'square');},
+ return{init,shot(id,v=1){const p={classic:[.15,2500,.4],sheriff:[.28,1500,.7],spectre:[.1,3500,.35],vandal:[.18,2000,.6],operator:[.5,900,.9],knife:[.12,6000,.15]}[id];
+  noise(p[0],p[1],p[2]*v);osc(180,40,p[0],p[2]*.6*v,'square');},
   click(){osc(900,500,.04,.2,'square');},reload(){noise(.08,4000,.3,'highpass');setTimeout(()=>osc(300,150,.1,.3,'square'),500);setTimeout(()=>noise(.1,3000,.4,'highpass'),900);},
   step(){noise(.06,400,.15);},head(){osc(2200,1800,.35,.3,'triangle');osc(3300,2900,.35,.2,'triangle');},hit(){osc(500,300,.08,.25,'square');},
   buy(){osc(600,900,.1,.25,'triangle');setTimeout(()=>osc(900,1300,.12,.25,'triangle'),90);}};})();
