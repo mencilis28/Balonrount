@@ -17,6 +17,15 @@ const WD = {
   knife:[50,.55]
 };
 const MULT = { head:3, body:1, leg:.8 };
+const PRICES = {
+  classic:0, shorty:300, frenzy:450, ghost:500, sheriff:800,
+  stinger:1100, spectre:1600,
+  bucky:850, judge:1850,
+  bulldog:2050, guardian:2250, phantom:2900, vandal:2900,
+  marshal:950, outlaw:2400, operator:4700,
+  ares:1600, odin:3200,
+  knife:0
+};
 const ROUNDS = 11;
 
 const list = r => Object.values(r.players).map(p => ({
@@ -283,16 +292,4 @@ io.on('connection', s => {
   });
 });
 
-const PRICES = {
-  classic:0, shorty:300, frenzy:450, ghost:500, sheriff:800,
-  stinger:1100, spectre:1600,
-  bucky:850, judge:1850,
-  bulldog:2050, guardian:2250, phantom:2900, vandal:2900,
-  marshal:950, outlaw:2400, operator:4700,
-  ares:1600, odin:3200,
-  knife:0
-};
-
 srv.listen(process.env.PORT || 3000, () => console.log('VALO3D → http://localhost:3000'));
-message.txt
-11 KB
