@@ -1,295 +1,552 @@
+/* =====================================================================
+   server.js — VALO3D otoriter sunucu
+   Tek otorite: kredi, envanter, can/kalkan, raunt durumu, Spike, yetenekler.
+   Faz makinesi:  lobby -> buy -> live -> roundEnd -> (buy ...) -> matchEnd
+   ===================================================================== */
 const express = require('express');
 const http = require('http');
+const path = require('path');
 const { Server } = require('socket.io');
+const { WEAPONS, ECON } = require('./public/js/weapons.js');
+const { AGENTS, AGENT_IDS, AbilityState, ABIL } = require('./public/js/agents.js');
+
 const app = express();
 const srv = http.createServer(app);
 const io = new Server(srv);
-app.use(express.static('public'));
+app.use(express.static(path.join(__dirname, 'public')));
 
 const rooms = {};
-const WD = {
-  classic:[26,.17], shorty:[12,.75], frenzy:[26,.11], ghost:[30,.2], sheriff:[55,.4],
-  stinger:[27,.07], spectre:[26,.075],
-  bucky:[20,.7], judge:[15,.2],
-  bulldog:[36,.1], guardian:[65,.35], phantom:[39,.09], vandal:[40,.1],
-  marshal:[101,.5], outlaw:[130,.35], operator:[150,1.2],
-  ares:[30,.1], odin:[38,.08],
-  knife:[50,.55]
-};
-const MULT = { head:3, body:1, leg:.8 };
-const PRICES = {
-  classic:0, shorty:300, frenzy:450, ghost:500, sheriff:800,
-  stinger:1100, spectre:1600,
-  bucky:850, judge:1850,
-  bulldog:2050, guardian:2250, phantom:2900, vandal:2900,
-  marshal:950, outlaw:2400, operator:4700,
-  ares:1600, odin:3200,
-  knife:0
-};
-const ROUNDS = 11;
+const DT = .1;
+const now = () => Date.now() / 1000;
+const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
+const emit = (r, ev, data) => io.to(r.code).emit(ev, data);
+const toP = (p, ev, data) => io.to(p.id).emit(ev, data);
+const players = r => Object.values(r.players);
+const aliveCount = (r, t) => players(r).filter(p => p.team === t && (p.hp > 0 || (p.nde && p.nde.until > now()))).length;
+const teamsIn = r => new Set(players(r).map(p => p.team)).size;
 
-const list = r => Object.values(r.players).map(p => ({
-  id:p.id, name:p.name, team:p.team, ready:p.ready, hp:p.hp, k:p.k, d:p.d,
-  agent:p.agent||'jett', credits:p.credits||800, alive:p.alive!==false
+const list = r => players(r).map(p => ({
+  id: p.id, name: p.name, team: p.team, ready: p.ready, agent: p.agent, hp: Math.round(p.hp), armor: Math.round(p.armor),
+  k: p.k, d: p.d, credits: p.credits, alive: p.hp > 0 || !!(p.nde && p.nde.until > now())
 }));
-const alive = (r, t) => Object.values(r.players).filter(p => p.team===t && p.hp>0).length;
-const teams = r => new Set(Object.values(r.players).map(p => p.team)).size;
 
-function resetRound(r) {
-  Object.values(r.players).forEach(p => {
-    p.hp = 100 + (p.shield||0);
-    p.alive = true;
-    p.defusing = 0;
-    p.planting = 0;
-  });
-  r.spike = { planted:false, timer:0, x:0, y:0, z:0, site:null, defuse:0, defuser:null, planter:null };
-  r.buyTime = 12;
-  r.phase = 'buy';
-  r.t = 12;
+/* ------------------- Ekonomi: tek otorite ------------------- */
+const inv = p => ({ credits: p.credits, primary: p.primary, side: p.side, armor: Math.round(p.armor) });
+const sendInv = p => toP(p, 'inv', inv(p));
+const sendAb = p => toP(p, 'ab', p.ab.snap());
+function credit(p, amt) {
+  p.credits = Math.max(0, Math.min(ECON.MAX_CREDITS, p.credits + amt));
+  sendInv(p);
 }
 
+/* ------------------- Raunt akışı ------------------- */
+function newSpike() { return { planted: false, timer: 0, x: 0, y: 0, z: 0, site: null, planter: null }; }
+
 function startRound(r) {
+  if (r.over) return;
   r.round++;
-  if (r.round > ROUNDS) return endMatch(r);
-  resetRound(r);
-  io.to(r.code).emit('round', {
-    round: r.round, scores: r.scores, players: list(r), phase: 'buy', t: r.t
+  if (r.round > ECON.ROUNDS) return endMatch(r);
+  r.phase = 'buy'; r.t = ECON.BUY_TIME; r.roundRewardApplied = false;
+  r.zones = []; r.orbs = []; r.pending = []; r.flights = {}; r.plant = null; r.defuse = null; r.defCheck = 0;
+  r.spike = newSpike(); r.dirty = new Set(); r.n = 0;
+  players(r).forEach(p => {
+    if (!p.survived) { p.primary = null; p.side = 'classic'; p.armor = 0; }   // ölenler silah/kalkan kaybeder, hayatta kalanlar korur
+    p.survived = false; p.hp = 100; p.nde = null; p.st = {}; p.planting = false; p.defusing = false;
+    p.ab.resetRound();
   });
+  emit(r, 'round', { round: r.round, scores: r.scores, phase: 'buy', t: r.t, players: list(r) });
+  players(r).forEach(p => { sendInv(p); sendAb(p); });
 }
 
 function endMatch(r) {
+  if (r.phase === 'matchEnd') return;
   clearInterval(r.iv);
-  r.phase = 'end';
-  io.to(r.code).emit('matchEnd', { scores: r.scores, players: list(r) });
+  r.phase = 'matchEnd';
+  const winner = r.scores.A > r.scores.B ? 'A' : r.scores.B > r.scores.A ? 'B' : '-';
+  emit(r, 'matchEnd', { winner, scores: r.scores, players: list(r) });
+  setTimeout(() => { delete rooms[r.code]; }, 60000);
 }
 
 function endRound(r, winner, reason) {
-  if (r.phase === 'end' || r.phase === 'matchEnd') return;
-  r.phase = 'end';
+  if (r.phase !== 'live' || r.roundRewardApplied) return;     // çift tetiklenmeyi engeller
+  r.phase = 'roundEnd'; r.roundRewardApplied = true;
+  r.plant = null; r.defuse = null;
   r.scores[winner]++;
-  // Ekonomi
-  Object.values(r.players).forEach(p => {
-    if (p.team === winner) p.credits = Math.min(9000, (p.credits||800) + 3000);
-    else p.credits = Math.min(9000, (p.credits||800) + 1900 + (r.round<3?400:0));
+  const loser = winner === 'A' ? 'B' : 'A';
+  r.loss[winner] = 0; r.loss[loser]++;
+  players(r).forEach(p => {
+    p.survived = p.hp > 0;
+    p.ab.addPoint();
+    p.credits = Math.min(ECON.MAX_CREDITS, p.credits + (p.team === winner ? ECON.WIN : ECON.lossReward(r.loss[p.team])));
   });
-  io.to(r.code).emit('roundEnd', {
-    winner, scores: r.scores, players: list(r), reason: reason||'elimination'
-  });
-  const matchDone = r.scores.A >= 6 || r.scores.B >= 6 || r.round >= ROUNDS;
-  if (matchDone) setTimeout(() => endMatch(r), 3000);
-  else setTimeout(() => { if (rooms[r.code] && !r.over) startRound(r); }, 5000);
+  emit(r, 'roundEnd', { winner, reason, scores: r.scores, round: r.round, players: list(r) });
+  players(r).forEach(p => { sendInv(p); sendAb(p); });
+  const done = r.round >= ECON.ROUNDS || (ECON.EARLY_CLINCH && (r.scores.A > ECON.ROUNDS / 2 || r.scores.B > ECON.ROUNDS / 2));
+  if (done) setTimeout(() => endMatch(r), ECON.ROUND_END_TIME * 800);
+  else setTimeout(() => startRound(r), ECON.ROUND_END_TIME * 1000);
 }
 
-function begin(r) {
-  r.round = 0;
-  r.scores = { A:0, B:0 };
-  r.started = true;
-  Object.values(r.players).forEach(p => { p.credits = 800; p.k=0; p.d=0; });
-  io.to(r.code).emit('start');
-  startRound(r);
-  r.iv = setInterval(() => {
-    if (r.phase === 'end' || r.phase === 'matchEnd') return;
-    r.t--;
-    io.to(r.code).emit('tick', { phase: r.phase, t: r.t, spike: r.spike });
-    // Spike tick
-    if (r.spike && r.spike.planted && r.phase === 'live') {
-      r.spike.timer--;
-      if (r.spike.timer <= 0) {
-        // Patladı → saldıranlar kazanır
-        io.to(r.code).emit('spikeExploded', { x:r.spike.x, y:r.spike.y, z:r.spike.z });
-        endRound(r, 'A', 'spike');
+function checkElimination(r) {
+  if (r.phase !== 'live') return;
+  const a = aliveCount(r, 'A'), b = aliveCount(r, 'B');
+  if (b === 0) endRound(r, 'A', 'elimination');
+  else if (a === 0 && !r.spike.planted) endRound(r, 'B', 'elimination');
+}
+
+/* ------------------- Hasar / ölüm ------------------- */
+function damage(r, t, amount, killer, meta) {
+  meta = meta || {};
+  if (!t || t.hp <= 0 || amount <= 0) return false;
+  if ((t.st.invuln || 0) > now()) return false;
+  let rem = amount;
+  if (t.armor > 0) { const a = Math.min(t.armor, rem); t.armor -= a; rem -= a; }
+  t.hp -= rem;
+  if (meta.nonLethal && t.hp < 1) t.hp = 1;
+  r.dirty.add(t.id);
+  if (t.hp <= 0) { t.hp = 0; onDeath(r, t, killer, meta); return true; }
+  return false;
+}
+
+function onDeath(r, t, killer, meta) {
+  // Phoenix — Run It Back: ölüm yerine işarete dön
+  const rib = t.st.rib;
+  if (rib && rib.until > now()) {
+    t.st.rib = null; t.hp = rib.hp; t.x = rib.x; t.y = rib.y; t.z = rib.z;
+    emit(r, 'rib', { id: t.id, x: rib.x, y: rib.y, z: rib.z, hp: t.hp });
+    r.dirty.add(t.id);
+    return;
+  }
+  t.d++; t.survived = false;
+  t.deathPos = { x: t.x, y: t.y, z: t.z };
+  let k = killer && killer.id !== t.id ? killer : null;
+  if (k && k.team !== t.team) {
+    k.k++; credit(k, ECON.KILL); k.ab.addKill(); sendAb(k);
+    if (k.nde && k.nde.until > now()) {                      // Clove: Not Dead Yet -> kill ile dirilir
+      k.nde = null; k.hp = 100; r.dirty.add(k.id);
+      emit(r, 'revive', { id: k.id, x: k.x, y: k.y, z: k.z, hp: 100 });
+    }
+    // ruh / yaşam küreleri (Reyna - Clove)
+    players(r).filter(q => q.team === k.team && q.hp > 0 && AGENTS[q.agent].orb).forEach(q => {
+      const o = { id: ABIL.newId('o'), owner: q.id, type: AGENTS[q.agent].orb.type, x: t.x, y: t.y, z: t.z, until: now() + AGENTS[q.agent].orb.dur };
+      r.orbs.push(o);
+      toP(q, 'orb', { id: o.id, type: o.type, x: o.x, y: o.y, z: o.z, dur: AGENTS[q.agent].orb.dur });
+    });
+  } else k = null;
+  t.hp = 0;
+  emit(r, 'kill', { id: t.id, killer: k ? k.id : null, w: meta.w || null, head: !!meta.head, players: list(r) });
+  // Clove — Not Dead Yet
+  if (t.agent === 'clove' && t.st.ndeArmed) {
+    t.st.ndeArmed = false;
+    t.nde = { until: now() + AGENTS.clove.abilities.X.dur };
+    emit(r, 'nde', { id: t.id, dur: AGENTS.clove.abilities.X.dur });
+  }
+  checkElimination(r);
+}
+
+function heal(r, p, amt, cap) {
+  if (p.hp <= 0) return;
+  const n = Math.min(cap || 100, p.hp + amt);
+  if (n !== p.hp) { p.hp = n; r.dirty.add(p.id); }
+}
+
+/* ------------------- Ana sunucu döngüsü (10 Hz) ------------------- */
+function tick(r) {
+  if (r.over || r.phase === 'matchEnd') return;
+  const t = now();
+  if (r.phase === 'buy') {
+    r.t -= DT;
+    if (r.t <= 0) { r.phase = 'live'; r.t = ECON.LIVE_TIME; emit(r, 'tick', { phase: 'live', t: r.t, spike: r.spike }); }
+  } else if (r.phase === 'live') {
+    liveTick(r, t);
+  }
+  players(r).forEach(p => p.ab.tick(DT));
+  if (++r.n % 10 === 0 && r.phase !== 'roundEnd') emit(r, 'tick', { phase: r.phase, t: r.t, spike: r.spike });
+  flush(r);
+}
+
+function flush(r) {
+  r.dirty.forEach(id => { const p = r.players[id]; if (p) emit(r, 'hp', { id, hp: Math.round(p.hp * 10) / 10, armor: Math.round(p.armor) }); });
+  r.dirty.clear();
+  if (r.n % 5 === 0) players(r).forEach(sendAb);
+}
+
+function liveTick(r, t) {
+  const sp = r.spike;
+  if (sp.planted) {
+    sp.timer -= DT;
+    if (sp.timer <= 0) { explode(r); return; }
+  } else {
+    r.t -= DT;
+    if (r.t <= 0) { endRound(r, 'B', 'time'); return; }
+  }
+
+  // --- Spike kurma ---
+  if (r.plant) {
+    const p = r.players[r.plant.id];
+    if (!p || p.hp <= 0 || !p.planting || Math.hypot(p.x - r.plant.x, p.z - r.plant.z) > 1.8) {
+      emit(r, 'plantCancel', { id: r.plant.id }); if (p) p.planting = false; r.plant = null;
+    } else {
+      r.plant.prog += DT;
+      emit(r, 'plantProgress', { id: p.id, p: Math.min(1, r.plant.prog / ECON.PLANT_TIME) });
+      if (r.plant.prog >= ECON.PLANT_TIME) {
+        p.planting = false;
+        r.spike = { planted: true, timer: ECON.SPIKE_TIME, x: r.plant.x, y: r.plant.y, z: r.plant.z, site: r.plant.site, planter: p.id };
+        r.plant = null;
+        credit(p, ECON.PLANT);
+        emit(r, 'spikePlanted', r.spike);
+      }
+    }
+  }
+  // --- Spike çözme ---
+  if (r.defuse) {
+    const p = r.players[r.defuse.id];
+    if (!p || p.hp <= 0 || !p.defusing || !r.spike.planted || Math.hypot(p.x - r.spike.x, p.z - r.spike.z) > 3.2) {
+      r.defCheck = r.defuse.prog >= ECON.DEFUSE_TIME / 2 ? ECON.DEFUSE_TIME / 2 : 0;      // yarım çözme noktası korunur
+      emit(r, 'defuseCancel', { id: r.defuse.id, p: r.defCheck / ECON.DEFUSE_TIME });
+      if (p) p.defusing = false; r.defuse = null;
+    } else {
+      r.defuse.prog += DT;
+      emit(r, 'defuseProgress', { id: p.id, p: Math.min(1, r.defuse.prog / ECON.DEFUSE_TIME) });
+      if (r.defuse.prog >= ECON.DEFUSE_TIME) {
+        p.defusing = false; r.defuse = null;
+        credit(p, ECON.DEFUSE);
+        emit(r, 'spikeDefused', {});
+        r.spike.planted = false;
+        endRound(r, 'B', 'defuse');
         return;
       }
     }
-    if (r.t <= 0) {
-      if (r.phase === 'buy') { r.phase = 'live'; r.t = 105; }
-      else if (r.phase === 'live') {
-        if (r.spike && r.spike.planted) {
-          // Savunanlar çözemediyse spike patlar
-          io.to(r.code).emit('spikeExploded', { x:r.spike.x, y:r.spike.y, z:r.spike.z });
-          endRound(r, 'A', 'spike');
-        } else {
-          endRound(r, 'B', 'time');
-        }
-      }
+  }
+
+  // --- Durum etkileri (iyileşme, çürüme, rib süresi) ---
+  players(r).forEach(p => {
+    const st = p.st;
+    if (st.heal) { if (st.heal.until < t) st.heal = null; else heal(r, p, st.heal.rate * DT); }
+    if (st.decay) { if (st.decay.until < t) st.decay = null; else damage(r, p, st.decay.rate * DT, r.players[st.decay.by], { nonLethal: true, w: 'ability' }); }
+    if (st.rib && st.rib.until < t && p.hp > 0) {                 // süre bitti: işarete dön
+      const rb = st.rib; st.rib = null; p.x = rb.x; p.y = rb.y; p.z = rb.z;
+      emit(r, 'rib', { id: p.id, x: rb.x, y: rb.y, z: rb.z, hp: p.hp });
     }
-  }, 1000);
+    if (p.nde && p.nde.until < t) { p.nde = null; emit(r, 'ndeEnd', { id: p.id }); checkElimination(r); }
+  });
+
+  // --- Alan hasarı (Hot Hands / Blaze) ---
+  r.zones = r.zones.filter(z => z.until > t);
+  r.zones.forEach(z => {
+    const owner = r.players[z.owner];
+    players(r).forEach(p => {
+      if (p.hp <= 0) return;
+      let inside;
+      if (z.type === 'fire') inside = Math.hypot(p.x - z.x, p.z - z.z) <= z.r && Math.abs(p.y - z.y) < 3;
+      else inside = distSeg(p.x, p.z, z.x0, z.z0, z.x1, z.z1) <= z.w / 2 + .5 && p.y >= z.y - .5 && p.y <= z.y + 3;
+      if (!inside) return;
+      if (p.team !== z.team) damage(r, p, z.dps * DT, owner, { w: 'ability' });
+      else if (p.id === z.owner && z.heal) heal(r, p, z.heal * DT);
+    });
+  });
+
+  // --- Küreler, bekleyen diriltmeler ---
+  r.orbs = r.orbs.filter(o => { if (o.until > t) return true; const q = r.players[o.owner]; if (q) toP(q, 'orbGone', { id: o.id }); return false; });
+  r.pending = r.pending.filter(j => {
+    if (j.at > t) return true;
+    const tg = r.players[j.target];
+    if (tg && tg.hp <= 0 && !tg.nde) {
+      tg.hp = 100; tg.armor = 0; tg.survived = false; r.dirty.add(tg.id);
+      emit(r, 'revive', { id: tg.id, x: j.x, y: j.y, z: j.z, hp: 100 });
+    }
+    return false;
+  });
 }
 
+function distSeg(px, pz, x0, z0, x1, z1) {
+  const dx = x1 - x0, dz = z1 - z0, l2 = dx * dx + dz * dz || 1;
+  const t = Math.max(0, Math.min(1, ((px - x0) * dx + (pz - z0) * dz) / l2));
+  return Math.hypot(px - (x0 + dx * t), pz - (z0 + dz * t));
+}
+
+function explode(r) {
+  const sp = r.spike;
+  emit(r, 'spikeExploded', { x: sp.x, y: sp.y, z: sp.z });
+  players(r).forEach(p => {
+    const d = Math.hypot(p.x - sp.x, p.z - sp.z);
+    if (p.hp > 0 && d < 14) damage(r, p, d < 6 ? 999 : 150 * (1 - (d - 6) / 8), null, { w: 'spike', nonLethal: false });
+  });
+  sp.planted = false;
+  endRound(r, 'A', 'spike');
+}
+
+/* ------------------- Yetenekler ------------------- */
+function castAbility(r, p, d) {
+  if (r.phase !== 'live') return;
+  const slot = d.slot;
+  if (!['Q', 'E', 'C', 'X'].includes(slot)) return;
+  const def = AGENTS[p.agent].abilities[slot];
+  const dead = p.hp <= 0 && !(p.nde && p.nde.until > now());
+  if (dead && !(p.agent === 'clove' && slot === 'E')) return;     // Clove ölüyken de Ruse kullanabilir
+  if (!p.ab.can(slot)) return deny(p, slot, 'cooldown');
+  const t = now();
+  const empress = p.agent === 'reyna' && (p.st.empress || 0) > t;
+
+  // Köken: istemcinin bildirdiği konum sunucu konumundan fazla sapmışsa sunucu konumunu kullan
+  let o = [num(d.ox, p.x), num(d.oy, p.y), num(d.oz, p.z)];
+  if (Math.hypot(o[0] - p.x, o[2] - p.z) > 8) o = [p.x, p.y, p.z];
+  const dir = (() => { const v = [num(d.dx), num(d.dy), num(d.dz, -1)]; const l = Math.hypot(...v) || 1; return v.map(c => c / l); })();
+
+  // Orb gerektirenler
+  let orb = null;
+  if (def.needs && !empress) {
+    const rg = AGENTS[p.agent].orb.range;
+    orb = r.orbs.find(q => q.owner === p.id && q.until > t && Math.hypot(q.x - p.x, q.z - p.z) <= rg);
+    if (!orb) return deny(p, slot, 'noorb');
+  }
+  // Hedef gerektirenler
+  let target = null, extra = {};
+  if (slot === 'E' && p.agent === 'sage') {
+    const c = r.players[d.target];
+    target = c && c.team === p.team && c.hp > 0 && Math.hypot(c.x - p.x, c.z - p.z) < 35 ? c : p;
+    extra.targetId = target.id;
+  }
+  if (slot === 'X' && p.agent === 'sage') {
+    const dead2 = players(r).filter(q => q.team === p.team && q.hp <= 0 && !q.nde && q.deathPos && !r.pending.find(j => j.target === q.id));
+    if (!dead2.length) return deny(p, slot, 'notarget');
+    dead2.sort((a, b) => Math.hypot(a.deathPos.x - p.x, a.deathPos.z - p.z) - Math.hypot(b.deathPos.x - p.x, b.deathPos.z - p.z));
+    target = dead2[0]; extra.targetId = target.id; extra.tx = target.deathPos.x; extra.ty = target.deathPos.y; extra.tz = target.deathPos.z;
+  }
+  if (def.kind === 'place') {
+    let tp = [num(d.tx, o[0] + dir[0] * 10), num(d.ty, o[1]), num(d.tz, o[2] + dir[2] * 10)];
+    const dd = Math.hypot(tp[0] - o[0], tp[2] - o[2]);
+    if (dd > def.range) { const k = def.range / dd; tp = [o[0] + (tp[0] - o[0]) * k, tp[1], o[2] + (tp[2] - o[2]) * k]; }
+    extra.tx = tp[0]; extra.ty = tp[1]; extra.tz = tp[2];
+  }
+
+  p.ab.use(slot); sendAb(p);
+  if (orb) { r.orbs = r.orbs.filter(q => q !== orb); toP(p, 'orbGone', { id: orb.id }); }
+
+  const ev = ABIL.castEvent(p.agent, slot, p.id, p.team, o, dir, extra);
+  ev.client = d.cid;                                              // istemci kimliği (yerel tahmin eşlemesi için)
+
+  // ---- Sunucu tarafı etkiler ----
+  switch (p.agent + '_' + slot) {
+    case 'jett_X': p.st.blade = t + def.dur; ev.dur = def.dur; break;
+    case 'phoenix_C': {
+      const g = ev.geo;
+      r.zones.push({ id: ev.id, type: 'firewall', owner: p.id, team: p.team, x0: g.x0, z0: g.z0, x1: g.x1, z1: g.z1, y: g.y, w: g.w, dps: def.zone.dps, heal: def.zone.heal, until: t + def.zone.dur });
+      break;
+    }
+    case 'phoenix_X': p.st.rib = { x: p.x, y: p.y, z: p.z, hp: Math.max(1, p.hp), until: t + def.dur }; ev.dur = def.dur; break;
+    case 'reyna_Q': p.st.heal = { rate: def.heal.rate, until: t + def.heal.dur }; break;
+    case 'reyna_E': p.st.invuln = t + def.dur; ev.dur = def.dur; toP(p, 'status', { type: 'speed', mult: def.speed, dur: def.dur }); break;
+    case 'reyna_X': p.st.empress = t + def.dur; ev.dur = def.dur; break;
+    case 'sage_E': target.st.heal = { rate: def.heal.rate, until: t + def.heal.dur }; ev.dur = def.heal.dur; break;
+    case 'sage_X': r.pending.push({ at: t + def.delay, target: target.id, x: ev.tx, y: ev.ty, z: ev.tz }); ev.dur = def.delay; break;
+    case 'clove_C': {
+      const b = def.buff; heal(r, p, b.hp); p.armor = Math.min(50, p.armor + b.armor); r.dirty.add(p.id);
+      toP(p, 'status', { type: 'speed', mult: b.speed, dur: b.dur }); break;
+    }
+    case 'clove_X': p.st.ndeArmed = true; ev.dur = def.dur; break;
+    default: break;
+  }
+  if (def.kind === 'proj') r.flights[ev.id] = { ev, t0: t, maxT: def.proj.fuse + def.proj.delay + 1.5 };
+  if (def.kind === 'place') {
+    const rs = ABIL.resolveEvent(ev, ev.tx, ev.ty, ev.tz); emit(r, 'ability', ev); emit(r, 'abilityResolve', rs); return;
+  }
+  emit(r, 'ability', ev);
+}
+function deny(p, slot, reason) { toP(p, 'abilityDeny', { slot, reason }); }
+
+// Fırlatma çözümü: atan istemci patlama noktasını bildirir; bildirmezse sunucu yedek çözer
+function resolveFlight(r, id, x, y, z, nx, ny, nz) {
+  const f = r.flights[id]; if (!f) return;
+  delete r.flights[id];
+  const ev = f.ev, def = AGENTS[ev.agent].abilities[ev.slot], zn = def.zone, t = now();
+  const rs = ABIL.resolveEvent(ev, x, y, z, nx, ny, nz);
+  emit(r, 'abilityResolve', rs);
+  const caster = r.players[ev.caster];
+  if (zn.type === 'fire') r.zones.push({ id, type: 'fire', owner: ev.caster, team: ev.team, x, y, z, r: zn.r, dps: zn.dps, heal: zn.heal, until: t + zn.dur });
+  if (zn.type === 'meddle') {
+    players(r).forEach(q => {
+      if (q.team !== ev.team && q.hp > 0 && Math.hypot(q.x - x, q.z - z) <= zn.r && Math.abs(q.y - y) < 4) {
+        q.st.decay = { rate: zn.decay.rate, until: t + zn.decay.dur, by: ev.caster };
+        toP(q, 'status', { type: 'decay', dur: zn.decay.dur });
+      }
+    });
+  }
+  void caster;
+}
+function flightSweep(r) {
+  const t = now();
+  Object.keys(r.flights).forEach(id => {
+    const f = r.flights[id];
+    if (t - f.t0 > f.maxT) {                                     // atan istemci bildirmedi: yerde düz bir tahmin
+      const e = f.ev, def = AGENTS[e.agent].abilities[e.slot].proj, ft = Math.min(def.fuse, .9);
+      resolveFlight(r, id, e.ox + e.dx * def.speed * ft, Math.max(0, e.oy), e.oz + e.dz * def.speed * ft, 0, 1, 0);
+    }
+  });
+}
+
+/* ------------------- Soket olayları ------------------- */
 io.on('connection', s => {
   let r = null;
+
   const join = (code, name) => {
-    r = rooms[code];
-    if (!r) return s.emit('err', 'Oda bulunamadı');
-    if (r.started) return s.emit('err', 'Maç başlamış');
-    if (Object.keys(r.players).length >= 10) return s.emit('err', 'Oda dolu');
+    const room = rooms[code];
+    if (!room) return s.emit('err', 'Oda bulunamadı');
+    if (room.started) return s.emit('err', 'Maç başlamış');
+    if (Object.keys(room.players).length >= 10) return s.emit('err', 'Oda dolu');
+    r = room;
     s.join(code);
     r.players[s.id] = {
-      id:s.id, name:String(name||'Oyuncu').slice(0,14), team:'A', ready:false,
-      hp:100, k:0, d:0, shield:0, agent:'jett', credits:800,
-      x:0, y:0, z:0, last:{}, alive:true
+      id: s.id, name: String(name || 'Oyuncu').slice(0, 14), team: 'A', ready: false, agent: 'jett',
+      hp: 100, armor: 0, credits: ECON.START_CREDITS, primary: null, side: 'classic', k: 0, d: 0,
+      x: 0, y: 0, z: 0, yaw: 0, survived: false, nde: null, st: {}, last: {}, planting: false, defusing: false,
+      ab: new AbilityState('jett'), deathPos: null
     };
     s.emit('joined', { code, id: s.id });
-    io.to(code).emit('lobby', list(r));
+    emit(r, 'lobby', list(r));
   };
 
   s.on('create', n => {
     let c;
-    do c = String(Math.floor(10000 + Math.random()*90000));
-    while (rooms[c]);
-    rooms[c] = { code:c, players:{}, started:false, scores:{A:0,B:0}, round:0,
-                 phase:'buy', t:12, spike:null };
+    do c = String(Math.floor(10000 + Math.random() * 90000)); while (rooms[c]);
+    rooms[c] = {
+      code: c, players: {}, started: false, scores: { A: 0, B: 0 }, loss: { A: 0, B: 0 }, round: 0, phase: 'lobby', t: 0,
+      spike: newSpike(), zones: [], orbs: [], pending: [], flights: {}, dirty: new Set(), n: 0, roundRewardApplied: false
+    };
     join(c, n);
   });
-
   s.on('join', (c, n) => join(String(c), n));
 
   s.on('team', t => {
-    if (r && !r.started && r.players[s.id] && (t === 'A' || t === 'B')) {
-      r.players[s.id].team = t;
-      r.players[s.id].ready = false;
-      io.to(r.code).emit('lobby', list(r));
+    const p = r && r.players[s.id];
+    if (p && !r.started && (t === 'A' || t === 'B')) {
+      if (players(r).filter(q => q.team === t && q.id !== s.id).length >= 5) return s.emit('err', 'Takım dolu');
+      p.team = t; p.ready = false; emit(r, 'lobby', list(r));
     }
   });
-
   s.on('agent', a => {
-    if (r && !r.started && r.players[s.id] && ['jett','phoenix','reyna','sage'].includes(a)) {
-      r.players[s.id].agent = a;
-      io.to(r.code).emit('lobby', list(r));
-    }
+    const p = r && r.players[s.id];
+    if (p && !r.started && AGENT_IDS.includes(a)) { p.agent = a; p.ab.setAgent(a); p.ready = false; emit(r, 'lobby', list(r)); }
   });
-
   s.on('ready', () => {
-    if (!r || r.started) return;
-    r.players[s.id].ready = true;
-    io.to(r.code).emit('lobby', list(r));
-    const ps = Object.values(r.players);
-    if (!ps.every(p => p.ready)) return;
-    if (ps.length < 2 || teams(r) < 2) {
-      ps.forEach(p => p.ready = false);
-      io.to(r.code).emit('lobby', list(r));
-      return io.to(r.code).emit('err', 'Her takımda en az 1 oyuncu olmalı');
+    const p = r && r.players[s.id];
+    if (!p || r.started) return;
+    p.ready = true; emit(r, 'lobby', list(r));
+    const ps = players(r);
+    if (!ps.every(q => q.ready)) return;
+    if (ps.length < 2 || teamsIn(r) < 2) {
+      ps.forEach(q => q.ready = false); emit(r, 'lobby', list(r));
+      return emit(r, 'err', 'Her takımda en az 1 oyuncu olmalı');
     }
-    begin(r);
+    r.started = true; r.round = 0; r.scores = { A: 0, B: 0 }; r.loss = { A: 0, B: 0 };
+    ps.forEach(q => { q.credits = ECON.START_CREDITS; q.k = 0; q.d = 0; q.primary = null; q.side = 'classic'; q.armor = 0; q.survived = false; q.ab.setAgent(q.agent); });
+    emit(r, 'start', { players: list(r) });
+    startRound(r);
+    r.iv = setInterval(() => { try { tick(r); flightSweep(r); } catch (e) { console.error('tick hata:', e); } }, DT * 1000);
   });
 
-  s.on('buy', (w) => {
-    if (!r || !r.players[s.id]) return;
-    const p = r.players[s.id];
-    if (r.phase !== 'buy') return;
-    const price = PRICES[w];
-    if (!price) return;
-    if ((p.credits||0) < price) return;
-    p.credits -= price;
-    s.emit('bought', { w, credits: p.credits });
-  });
-
-  s.on('shield', v => {
-    if (r && r.players[s.id] && r.phase === 'buy' && (v === 25 || v === 50)) {
-      const cost = v === 25 ? 400 : 1000;
-      const p = r.players[s.id];
-      if ((p.credits||0) < cost) return;
-      p.credits -= cost;
-      p.shield = v;
-      p.hp = 100 + v;
-      s.emit('bought', { w:'shield', credits: p.credits });
-    }
+  // ---- Satın alma: istemci sadece ister, sunucu karar verir ----
+  s.on('buy', id => {
+    const p = r && r.players[s.id];
+    if (!p || r.phase !== 'buy' || p.hp <= 0) return;
+    const st = { credits: p.credits, primary: p.primary, side: p.side, armor: p.armor };
+    const res = ECON.applyBuy(st, String(id));
+    if (!res.ok) { s.emit('buyDenied', { id, reason: res.reason }); return sendInv(p); }
+    p.credits = st.credits; p.primary = st.primary; p.side = st.side; p.armor = st.armor;
+    sendInv(p); s.emit('bought', { id });
   });
 
   s.on('pos', d => {
-    if (!r || !r.players[s.id]) return;
-    const p = r.players[s.id];
-    p.x = +d.x||0; p.y = +d.y||0; p.z = +d.z||0;
-    s.to(r.code).emit('pos', { id:s.id, ...d });
+    const p = r && r.players[s.id];
+    if (!p || !d || (p.hp <= 0 && !p.nde)) return;
+    p.x = num(d.x); p.y = num(d.y); p.z = num(d.z); p.yaw = num(d.yaw);
+    s.to(r.code).emit('pos', { id: s.id, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: num(d.pitch), w: d.w, st: d.st | 0 });
   });
 
   s.on('shot', d => {
-    if (r && r.phase === 'live' && r.players[s.id] && r.players[s.id].hp > 0)
-      s.to(r.code).emit('shot', { id:s.id, ...d });
+    const p = r && r.players[s.id];
+    if (r && r.phase === 'live' && p && (p.hp > 0 || p.nde) && WEAPONS[d && d.w])
+      s.to(r.code).emit('shot', { id: s.id, w: d.w, x: num(d.x), y: num(d.y), z: num(d.z), dx: num(d.dx), dy: num(d.dy), dz: num(d.dz) });
   });
 
-  s.on('hit', ({ id, w, part, dist }) => {
-    if (!r || r.phase !== 'live') return;
-    const t = r.players[id], k = r.players[s.id], wd = WD[w], m = MULT[part];
-    if (!t || !k || !wd || !m || t.hp <= 0 || k.hp <= 0 || t.team === k.team) return;
-    const now = Date.now();
-    if (now - (k.last[w]||0) < wd[1]*1000*0.85) return;
-    k.last[w] = now;
-    if (w === 'knife' && Math.hypot(t.x-k.x, t.z-k.z) > 4) return;
-    let dmg = wd[0] * m;
-    if (dist && dist > 30) dmg *= Math.max(.5, 1 - (dist-30)/80);
-    t.hp = Math.max(0, t.hp - dmg);
-    if (t.hp <= 0) { t.d++; k.k++; t.alive = false; }
-    io.to(r.code).emit('hp', {
-      id, hp:t.hp, killer: t.hp<=0 ? s.id : null, players: list(r)
+  // Tek atışın tüm isabetleri tek pakette: { w, list:[{id, hits:[[part,dist],...]}] }
+  s.on('hits', d => {
+    const k = r && r.players[s.id];
+    if (!r || r.phase !== 'live' || !k || !d || !Array.isArray(d.list)) return;
+    if (k.hp <= 0 && !(k.nde && k.nde.until > now())) return;
+    const wid = String(d.w), wd = WEAPONS[wid];
+    if (!wd) return;
+    const t = now(), st = k.st;
+    const owns = wid === 'knife' || k.side === wid || k.primary === wid || (wid === 'blade' && (st.blade || 0) > t);
+    if (!owns) return;
+    const empress = k.agent === 'reyna' && (st.empress || 0) > t;
+    const minGap = wd.rate * .75 / (empress ? 1.3 : 1);
+    if (wid !== 'blade' && t - (k.last[wid] || 0) < minGap) return;
+    if (wid === 'blade' && t - (k.last[wid] || 0) < .05) return;
+    k.last[wid] = t;
+    let budget = wid === 'blade' ? 5 : wd.pellets;
+    d.list.slice(0, 5).forEach(e => {
+      const tg = r.players[e && e.id];
+      if (!tg || tg.team === k.team || tg.hp <= 0 || !Array.isArray(e.hits)) return;
+      if (wid === 'knife' && Math.hypot(tg.x - k.x, tg.z - k.z) > 4) return;
+      let dmg = 0, head = false;
+      for (const h of e.hits) {
+        if (budget-- <= 0) break;
+        const part = h[0] === 'head' ? 'head' : h[0] === 'leg' ? 'leg' : 'body';
+        if (part === 'head') head = true;
+        dmg += ECON.partDamage(wid, part, Math.min(300, num(h[1])));
+      }
+      if (dmg > 0) damage(r, tg, dmg, k, { w: wid, head });
     });
-    // Round end kontrolü
-    if (alive(r,'A') === 0 && !(r.spike && r.spike.planted)) endRound(r, 'B', 'elimination');
-    else if (alive(r,'B') === 0) endRound(r, 'A', 'elimination');
   });
 
-  // Spike
-  s.on('spikePlant', ({ x, y, z, site }) => {
-    if (!r || r.phase !== 'live' || !r.spike || r.spike.planted) return;
-    const p = r.players[s.id];
-    if (!p || p.team !== 'A' || p.hp <= 0) return;
-    r.spike = { planted:true, timer:45, x, y, z, site, defuse:0, defuser:null, planter:s.id };
-    io.to(r.code).emit('spikePlanted', r.spike);
-    // Savunanlar çözemezse otomatik patlama 45s sonra (interval zaten sayıyor)
+  // ---- Spike ----
+  s.on('plantStart', () => {
+    const p = r && r.players[s.id];
+    if (!p || r.phase !== 'live' || p.team !== 'A' || p.hp <= 0 || r.spike.planted || r.plant) return;
+    const site = ECON.siteAt(p.x, p.z);
+    if (!site) return s.emit('msg', 'Kurulum alanında değilsin');
+    p.planting = true; r.plant = { id: p.id, prog: 0, x: p.x, y: p.y, z: p.z, site };
+    emit(r, 'plantStart', { id: p.id });
+  });
+  s.on('plantCancel', () => {
+    const p = r && r.players[s.id];
+    if (p) p.planting = false;
+  });
+  s.on('defuseStart', () => {
+    const p = r && r.players[s.id];
+    if (!p || r.phase !== 'live' || p.team !== 'B' || p.hp <= 0 || !r.spike.planted || r.defuse) return;
+    if (Math.hypot(p.x - r.spike.x, p.z - r.spike.z) > 3.2) return;
+    p.defusing = true; r.defuse = { id: p.id, prog: r.defCheck || 0 };
+    emit(r, 'defuseStart', { id: p.id, p: r.defuse.prog / ECON.DEFUSE_TIME });
+  });
+  s.on('defuseCancel', () => {
+    const p = r && r.players[s.id];
+    if (p) p.defusing = false;
   });
 
-  s.on('spikeDefuseStart', () => {
-    if (!r || !r.spike || !r.spike.planted) return;
-    const p = r.players[s.id];
-    if (!p || p.team !== 'B') return;
-    r.spike.defuser = s.id;
-    r.spike.defuse = 0;
-    io.to(r.code).emit('spikeDefuse', { defuser:s.id, progress:0 });
+  // ---- Yetenekler ----
+  s.on('ability', d => {
+    const p = r && r.players[s.id];
+    if (p && d) castAbility(r, p, d);
   });
-
-  s.on('spikeDefuseTick', ({ progress }) => {
-    if (!r || !r.spike || !r.spike.planted) return;
-    r.spike.defuse = progress;
-    io.to(r.code).emit('spikeDefuse', { defuser:s.id, progress });
-    if (progress >= 1) {
-      io.to(r.code).emit('spikeDefused');
-      endRound(r, 'B', 'defuse');
-    }
-  });
-
-  s.on('spikeDefuseCancel', () => {
-    if (!r || !r.spike) return;
-    r.spike.defuse = 0;
-    r.spike.defuser = null;
-    io.to(r.code).emit('spikeDefuse', { defuser:null, progress:0 });
-  });
-
-  s.on('ability', ({ agent, slot, x, y, z, yaw }) => {
-    if (!r || r.phase !== 'live') return;
-    s.to(r.code).emit('ability', { id:s.id, agent, slot, x, y, z, yaw });
-  });
-
-  s.on('ult', () => {
-    if (!r || !r.players[s.id]) return;
-    r.players[s.id].ultReady = true;
-    s.emit('ultReady', {});
+  s.on('abilityDetonate', d => {
+    const p = r && r.players[s.id];
+    if (!p || !d || !r.flights[d.id] || r.flights[d.id].ev.caster !== s.id) return;
+    resolveFlight(r, d.id, num(d.x), num(d.y), num(d.z), num(d.nx), num(d.ny, 1), num(d.nz));
   });
 
   s.on('disconnect', () => {
     if (!r) return;
-    delete r.players[s.id];
-    const n = Object.keys(r.players).length;
-    if (!n) { clearInterval(r.iv); r.over = true; delete rooms[r.code]; return; }
-    io.to(r.code).emit('left', s.id);
-    io.to(r.code).emit('lobby', list(r));
-    if (r.started && r.phase !== 'end') {
-      if (teams(r) < 2) { r.over = true; endMatch(r); }
-      else if (r.phase === 'live') {
-        if (alive(r,'A') === 0) endRound(r, 'B', 'disconnect');
-        else if (alive(r,'B') === 0) endRound(r, 'A', 'disconnect');
-      }
+    const room = r;
+    delete room.players[s.id];
+    if (!Object.keys(room.players).length) { clearInterval(room.iv); room.over = true; delete rooms[room.code]; return; }
+    emit(room, 'left', s.id);
+    emit(room, 'lobby', list(room));
+    if (room.started && room.phase !== 'matchEnd') {
+      if (teamsIn(room) < 2) { room.over = true; endMatch(room); }
+      else if (room.phase === 'live') checkElimination(room);
     }
   });
 });
 
-srv.listen(process.env.PORT || 3000, () => console.log('VALO3D → http://localhost:3000'));
+srv.listen(process.env.PORT || 3000, () => console.log('VALO3D → http://localhost:' + (process.env.PORT || 3000)));
