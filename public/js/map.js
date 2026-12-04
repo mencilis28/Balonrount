@@ -208,6 +208,77 @@ const MapGen = {
     sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -.0006;
     Object.assign(sun.shadow.camera, { left: -62, right: 62, top: 62, bottom: -62, near: 1, far: 140 });
     scene.add(sun);
+
+    // Harita layout'unu ve çarpışma kutularını değiştirmeden duvar detayları ve üst örtüler ekler
+    this.decorate(scene, T, boxGeo);
+  },
+
+  decorate(scene, T, boxGeo) {
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x2a3038, roughness: .65, metalness: .45 });
+    const pipeMat = new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: .5, metalness: .65 });
+    const ventMat = new THREE.MeshStandardMaterial({ map: T.vent, roughness: .7, metalness: .35 });
+    const roofMat = new THREE.MeshStandardMaterial({ map: T.canopy, roughness: .72, metalness: .35, side: THREE.DoubleSide });
+
+    const addProp = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, cast = true) => {
+      const m = new THREE.Mesh(geo, mat);
+      m.position.set(x, y, z);
+      m.rotation.set(rx, ry, rz);
+      m.castShadow = cast;
+      m.receiveShadow = true;
+      m.updateMatrixWorld();
+      m.matrixAutoUpdate = false;
+      scene.add(m);
+      this.meshes.push(m);
+      return m;
+    };
+
+    // 1. Yüksek duvarlara korniş, havalandırma menfezi ve boru hatları
+    for (const [x0, z0, x1, z1, h, mat, y0] of MAP_LAYOUT.W) {
+      if (mat !== 'wall' || h < 5) continue;
+      const w = x1 - x0, d = z1 - z0;
+      const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+
+      if (w >= 4 && d < 4) {
+        addProp(boxGeo(w + .16, .26, d + .22), trimMat, cx, y0 + h - .13, cz, 0, 0, 0, false);
+        if (w >= 8) {
+          addProp(boxGeo(1.4, .85, d + .14), ventMat, cx, y0 + 3.5, cz, 0, 0, 0, false);
+          addProp(PA.geo.cylZ(.11, w - .8, 8), pipeMat, cx, y0 + 2.25, cz + d / 2 + .12, 0, 0, 0, true);
+        }
+      } else if (d >= 4 && w < 4) {
+        addProp(boxGeo(w + .22, .26, d + .16), trimMat, cx, y0 + h - .13, cz, 0, 0, 0, false);
+        if (d >= 8) {
+          addProp(boxGeo(w + .14, .85, 1.4), ventMat, cx, y0 + 3.5, cz, 0, 0, 0, false);
+          addProp(PA.geo.cylY(.11, d - .8, 8), pipeMat, cx + w / 2 + .12, y0 + 2.25, cz, Math.PI / 2, 0, 0, true);
+        }
+      }
+    }
+
+    // 2. Seçili geçit ve koridorların üstünü kapatan kanopi çatılar + kolonlar (y >= 4.7m)
+    const canopies = [
+      { x: -12.5, z: -14.5, w: 7.5, d: 5.5, h: 4.8 },
+      { x: 10.5, z: 4.0, w: 6.5, d: 6.0, h: 4.9 },
+      { x: -11.0, z: 15.5, w: 7.0, d: 5.5, h: 4.8 },
+      { x: 26.5, z: -20.5, w: 8.0, d: 5.0, h: 5.0 },
+      { x: -6.0, z: -34.0, w: 6.5, d: 5.0, h: 4.9 }
+    ];
+
+    for (const c of canopies) {
+      addProp(boxGeo(c.w, .28, c.d), roofMat, c.x, c.h, c.z, 0, 0, 0, true);
+      addProp(boxGeo(c.w + .3, .24, .34), trimMat, c.x, c.h - .22, c.z - c.d / 2 + .4, 0, 0, 0, false);
+      addProp(boxGeo(c.w + .3, .24, .34), trimMat, c.x, c.h - .22, c.z + c.d / 2 - .4, 0, 0, 0, false);
+      for (const sx of [-1, 1]) {
+        for (const sz of [-1, 1]) {
+          addProp(
+            PA.geo.cylY(.12, c.h, 8),
+            pipeMat,
+            c.x + sx * (c.w / 2 - .35),
+            c.h / 2,
+            c.z + sz * (c.d / 2 - .35),
+            0, 0, 0, true
+          );
+        }
+      }
+    }
   },
 
   // Rampa (kama) geometrisi. ax:'z' ise z boyunca, ax:'x' ise x boyunca yükselir.
