@@ -201,25 +201,23 @@ const MapGen = {
       this.barrierMeshes.push(bm); this.barrierBoxes.push(new THREE.Box3().setFromObject(bm));
     }
 
-    // Işıklar: hemisfer + tek yönlü güneş (gölge). Işık sayısı sabit => shader yeniden derlenmez.
-    scene.add(new THREE.HemisphereLight(0xbfd8ff, 0x2a2733, .85));
-    const sun = new THREE.DirectionalLight(0xfff1dd, .95);
-    sun.position.set(30, 60, 25);
+    // Güneşli ışık: açık gökyüzü ve sıcak güneş ışığı
+    scene.add(new THREE.HemisphereLight(0xdff3ff, 0x6c6252, 1.15));
+    const sun = new THREE.DirectionalLight(0xfff5d6, 1.45);
+    sun.position.set(35, 70, 30);
     sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -.0006;
-    Object.assign(sun.shadow.camera, { left: -62, right: 62, top: 62, bottom: -62, near: 1, far: 140 });
+    Object.assign(sun.shadow.camera, { left: -62, right: 62, top: 62, bottom: -62, near: 1, far: 150 });
     scene.add(sun);
 
-    // Harita layout'unu ve çarpışma kutularını değiştirmeden duvar detayları ve üst örtüler ekler
     this.decorate(scene, T, boxGeo);
   },
 
   decorate(scene, T, boxGeo) {
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0x2a3038, roughness: .65, metalness: .45 });
-    const pipeMat = new THREE.MeshStandardMaterial({ color: 0x4b5563, roughness: .5, metalness: .65 });
-    const ventMat = new THREE.MeshStandardMaterial({ map: T.vent, roughness: .7, metalness: .35 });
-    const roofMat = new THREE.MeshStandardMaterial({ map: T.canopy, roughness: .72, metalness: .35, side: THREE.DoubleSide });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0x343b46, roughness: .65, metalness: .35 });
+    const ventMat = new THREE.MeshStandardMaterial({ map: T.vent, roughness: .7, metalness: .3 });
+    const roofMat = new THREE.MeshStandardMaterial({ map: T.canopy, roughness: .7, metalness: .3, side: THREE.DoubleSide });
 
-    const addProp = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, cast = true) => {
+    const addProp = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, cast = false) => {
       const m = new THREE.Mesh(geo, mat);
       m.position.set(x, y, z);
       m.rotation.set(rx, ry, rz);
@@ -232,52 +230,35 @@ const MapGen = {
       return m;
     };
 
-    // 1. Yüksek duvarlara korniş, havalandırma menfezi ve boru hatları
+    // 1. Sadece büyük duvarlarda korniş ve ara sıra menfez (çubuk/boru kalabalığı yok)
+    let idx = 0;
     for (const [x0, z0, x1, z1, h, mat, y0] of MAP_LAYOUT.W) {
-      if (mat !== 'wall' || h < 5) continue;
+      if (mat !== 'wall' || h < 7) continue;
       const w = x1 - x0, d = z1 - z0;
       const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+      idx++;
 
-      if (w >= 4 && d < 4) {
-        addProp(boxGeo(w + .16, .26, d + .22), trimMat, cx, y0 + h - .13, cz, 0, 0, 0, false);
-        if (w >= 8) {
-          addProp(boxGeo(1.4, .85, d + .14), ventMat, cx, y0 + 3.5, cz, 0, 0, 0, false);
-          addProp(PA.geo.cylZ(.11, w - .8, 8), pipeMat, cx, y0 + 2.25, cz + d / 2 + .12, 0, 0, 0, true);
-        }
-      } else if (d >= 4 && w < 4) {
-        addProp(boxGeo(w + .22, .26, d + .16), trimMat, cx, y0 + h - .13, cz, 0, 0, 0, false);
-        if (d >= 8) {
-          addProp(boxGeo(w + .14, .85, 1.4), ventMat, cx, y0 + 3.5, cz, 0, 0, 0, false);
-          addProp(PA.geo.cylY(.11, d - .8, 8), pipeMat, cx + w / 2 + .12, y0 + 2.25, cz, Math.PI / 2, 0, 0, true);
-        }
+      if (w >= 10 && d < 4) {
+        addProp(boxGeo(w + .12, .22, d + .16), trimMat, cx, y0 + h - .11, cz);
+        if (idx % 3 === 0) addProp(boxGeo(1.4, .8, d + .12), ventMat, cx, y0 + 3.6, cz);
+      } else if (d >= 10 && w < 4) {
+        addProp(boxGeo(w + .16, .22, d + .12), trimMat, cx, y0 + h - .11, cz);
+        if (idx % 3 === 0) addProp(boxGeo(w + .12, .8, 1.4), ventMat, cx, y0 + 3.6, cz);
       }
     }
 
-    // 2. Seçili geçit ve koridorların üstünü kapatan kanopi çatılar + kolonlar (y >= 4.7m)
+    // 2. Kanopiler: yalnızca iki köşede ince destek, ortaları ferah
     const canopies = [
       { x: -12.5, z: -14.5, w: 7.5, d: 5.5, h: 4.8 },
       { x: 10.5, z: 4.0, w: 6.5, d: 6.0, h: 4.9 },
       { x: -11.0, z: 15.5, w: 7.0, d: 5.5, h: 4.8 },
-      { x: 26.5, z: -20.5, w: 8.0, d: 5.0, h: 5.0 },
-      { x: -6.0, z: -34.0, w: 6.5, d: 5.0, h: 4.9 }
+      { x: 26.5, z: -20.5, w: 8.0, d: 5.0, h: 5.0 }
     ];
 
     for (const c of canopies) {
-      addProp(boxGeo(c.w, .28, c.d), roofMat, c.x, c.h, c.z, 0, 0, 0, true);
-      addProp(boxGeo(c.w + .3, .24, .34), trimMat, c.x, c.h - .22, c.z - c.d / 2 + .4, 0, 0, 0, false);
-      addProp(boxGeo(c.w + .3, .24, .34), trimMat, c.x, c.h - .22, c.z + c.d / 2 - .4, 0, 0, 0, false);
-      for (const sx of [-1, 1]) {
-        for (const sz of [-1, 1]) {
-          addProp(
-            PA.geo.cylY(.12, c.h, 8),
-            pipeMat,
-            c.x + sx * (c.w / 2 - .35),
-            c.h / 2,
-            c.z + sz * (c.d / 2 - .35),
-            0, 0, 0, true
-          );
-        }
-      }
+      addProp(boxGeo(c.w, .26, c.d), roofMat, c.x, c.h, c.z, 0, 0, 0, true);
+      addProp(PA.geo.cylY(.09, c.h, 8), trimMat, c.x - c.w / 2 + .3, c.h / 2, c.z - c.d / 2 + .3);
+      addProp(PA.geo.cylY(.09, c.h, 8), trimMat, c.x + c.w / 2 - .3, c.h / 2, c.z + c.d / 2 - .3);
     }
   },
 
