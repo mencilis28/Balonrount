@@ -106,7 +106,7 @@ function removeRemote(id) {
 
 // Bot hedefleri (pratik modu)
 function makeBots() {
-  const positions = [[-8, -8, 0], [8, -12, 1], [10, -18, 0], [-14, 6, 1], [15, 6, 0]];
+  const positions = [[9, -21, 1], [28, 18, 1], [-20, -35, 0], [-24, 32, 0], [0, -7, 0]];
   positions.forEach(([x, z, m], i) => {
     const g = PA.buildAgent('bot', 'bot');
     g.userData.hitboxes = [];
@@ -179,6 +179,10 @@ function moveAxis(ax, d) {
       P.pos.y = b.max.y + .01;
       if (hits(P.pos)) P.pos.y = y, P.pos[ax] -= d;
     } else P.pos[ax] -= d;
+  } else {
+    // Rampa: üstüne çıkılabilecek yükseklikteyse yürünür, yandan/çok yüksekten girilemez
+    const rh = MapGen.rampH(P.pos.x, P.pos.z);
+    if (rh != null && rh - P.pos.y > .6) P.pos[ax] -= d;
   }
 }
 
@@ -196,11 +200,15 @@ function physics(dt) {
   P.moving = (f || s) && locked && P.alive;
 
   if (keys.Space && P.ground && locked && P.alive) { P.vel.y = 7; P.ground = false; }
+  const rf0 = MapGen.rampH(P.pos.x, P.pos.z);
+  if (rf0 != null && P.ground && P.vel.y <= 0 && P.pos.y > rf0 && P.pos.y - rf0 < .6) P.pos.y = rf0;   // rampadan inerken yere yapış
   P.vel.y -= 22 * dt;
   const oy = P.pos.y;
   P.pos.y += P.vel.y * dt;
   P.ground = false;
-  if (P.pos.y <= 0) { P.pos.y = 0; P.vel.y = 0; P.ground = true; }
+  const fy = MapGen.rampH(P.pos.x, P.pos.z);                                  // zemin: rampa yüksekliği ya da 0
+  const floorY = fy == null ? 0 : fy;
+  if (P.pos.y <= floorY) { P.pos.y = floorY; P.vel.y = 0; P.ground = true; }
   const b = hits(P.pos);
   if (b) {
     if (P.vel.y <= 0 && oy >= b.max.y - .05) {
@@ -445,6 +453,7 @@ function updProjs(dt) {
       let hit = p.age >= p.pr.fuse;
       if (pos.y <= .12) { pos.y = .12; hit = true; }
       else if (MapGen.boxes.some(b => b.containsPoint(pos)) || MapGen.dyn.some(d => d.box.containsPoint(pos))) { pos.copy(prev); hit = true; }
+      else if (pos.y < (MapGen.rampH(pos.x, pos.z) ?? -1)) { pos.copy(prev); hit = true; }                 // rampaya çarpar
       if (hit) {
         p.vx = p.vy = p.vz = 0;
         if (p.mine && !p.sent) { p.sent = true; Net.emit('abilityDetonate', { id, x: pos.x, y: pos.y, z: pos.z, nx: 0, ny: 1, nz: 0 }); }
