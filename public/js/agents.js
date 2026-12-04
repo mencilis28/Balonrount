@@ -1,159 +1,172 @@
-const AGENTS = {
-  jett: {
-    name: 'Jett', color: 0x33ccff, ultCost: 6,
-    Q: { name: 'Updraft',   cd: 8,  use: (P) => { P.vel.y = 12; } },
-    E: { name: 'Tailwind',  cd: 12, use: (P) => { P.vel.x += Math.sin(P.yaw) * 18; P.vel.z += Math.cos(P.yaw) * 18; } },
-    C: { name: 'Cloudburst', cd: 20, use: (P, scene) => spawnSmoke(scene, P.pos.clone()) },
-    X: { name: 'Blade Storm', ult: true, use: (P) => { P.ultBlades = 8; } }
-  },
-  phoenix: {
-    name: 'Phoenix', color: 0xff8833, ultCost: 6,
-    Q: { name: 'Curveball', cd: 10, use: (P, scene, cam) => spawnFlash(scene, P.pos.clone(), cam) },
-    E: { name: 'Hot Hands', cd: 12, use: (P, scene) => spawnFireball(scene, P.pos.clone(), P.yaw) },
-    C: { name: 'Blaze',     cd: 15, use: (P, scene) => spawnFireWall(scene, P.pos.clone(), P.yaw) },
-    X: { name: 'Run It Back', ult: true, use: (P) => { P.returnPos = P.pos.clone(); P.returnTimer = 12; } }
-  },
-  reyna: {
-    name: 'Reyna', color: 0xaa44aa, ultCost: 6,
-    Q: { name: 'Devour',    cd: 8,  use: (P) => { P.hp = Math.min(100 + P.shield, P.hp + 30); } },
-    E: { name: 'Dismiss',   cd: 10, use: (P) => { P.ghostTimer = 2; } },
-    C: { name: 'Leer',      cd: 12, use: (P, scene) => spawnLeer(scene, P.pos.clone(), P.yaw) },
-    X: { name: 'Empress',   ult: true, use: (P) => { P.empressTimer = 12; } }
-  },
-  sage: {
-    name: 'Sage', color: 0x44ffaa, ultCost: 7,
-    Q: { name: 'Slow Orb',  cd: 10, use: (P, scene) => spawnSlowOrb(scene, P.pos.clone(), P.yaw) },
-    E: { name: 'Healing Orb', cd: 15, use: (P) => { P.healTimer = 3; } },
-    C: { name: 'Barrier Orb', cd: 20, use: (P, scene) => spawnIceWall(scene, P.pos.clone(), P.yaw) },
-    X: { name: 'Resurrection', ult: true, use: (P, scene) => reviveNearest(scene, P) }
+/* =====================================================================
+   agents.js  —  ORTAK VERİ (tarayıcı + Node)
+   5 ajan, 4'er yetenek, yük / bekleme / yenilenme kuralları ve
+   sunucu ile pratik modunun AYNI olay biçimini üretmesini sağlayan ABIL.
+   Görsel efektler abilityFx.js içindedir.
+   ===================================================================== */
+(function (root, factory) {
+  const m = factory();
+  if (typeof module !== 'undefined' && module.exports) module.exports = m;
+  else Object.assign(root, m);
+})(typeof self !== 'undefined' ? self : globalThis, function () {
+
+  /* kind: self | proj (fırlatılır, çarpınca/fitil bitince çözülür) | wall | place | target
+     max/start: yük sayısı. cd: iki kullanım arası bekleme (sn).
+     regen: {kills:n} n kill'de +1 yük  |  {sec:n} n sn'de +1 yük  |  yoksa sadece raunt başında start'a tamamlanır.
+     needs: 'orb' -> ruh küresi gerekir (yük yok). */
+  const AGENTS = {
+    jett: {
+      name: 'Jett', role: 'Düellocu', color: 0x4fc3f7, ultCost: 7,
+      abilities: {
+        Q: { name: 'Updraft', kind: 'self', max: 2, start: 2, cd: .8, power: 12 },
+        E: { name: 'Tailwind', kind: 'self', max: 1, start: 1, cd: .5, regen: { kills: 2 }, dash: { speed: 32, dur: .22 } },
+        C: { name: 'Cloudburst', kind: 'proj', max: 3, start: 2, cd: 1.2, proj: { speed: 26, grav: 9, fuse: 2.2, delay: 0 }, zone: { type: 'smoke', r: 4.2, dur: 6.5 } },
+        X: { name: 'Blade Storm', kind: 'self', ult: true, cd: .5, dur: 15, blades: 5 }
+      }
+    },
+    phoenix: {
+      name: 'Phoenix', role: 'Düellocu', color: 0xff8a33, ultCost: 6,
+      abilities: {
+        Q: { name: 'Curveball', kind: 'proj', max: 2, start: 2, cd: 1.2, proj: { speed: 18, grav: 6, curve: 8, fuse: .85, delay: 0 }, zone: { type: 'flash', r: 40, dur: .4 } },
+        E: { name: 'Hot Hands', kind: 'proj', max: 1, start: 1, cd: 1.2, proj: { speed: 22, grav: 12, fuse: 2.2, delay: 0 }, zone: { type: 'fire', r: 4.2, dur: 7, dps: 30, heal: 15 } },
+        C: { name: 'Blaze', kind: 'wall', max: 1, start: 1, cd: 1, zone: { type: 'firewall', len: 11, w: 1.4, h: 2.6, dur: 7, dps: 40, heal: 20 } },
+        X: { name: 'Run It Back', kind: 'self', ult: true, cd: .5, dur: 10 }
+      }
+    },
+    reyna: {
+      name: 'Reyna', role: 'Düellocu', color: 0xc04bff, ultCost: 6,
+      orb: { type: 'soul', dur: 6, range: 12 },
+      abilities: {
+        Q: { name: 'Devour', kind: 'self', needs: 'orb', cd: .8, heal: { rate: 50, dur: 2.2 } },
+        E: { name: 'Dismiss', kind: 'self', needs: 'orb', cd: .8, dur: 1.8, speed: 1.5 },
+        C: { name: 'Leer', kind: 'proj', max: 2, start: 1, cd: 1.5, proj: { speed: 20, grav: 2, fuse: 1.6, delay: .5 }, zone: { type: 'leer', r: 45, dur: 2.5 } },
+        X: { name: 'Empress', kind: 'self', ult: true, cd: .5, dur: 15 }
+      }
+    },
+    sage: {
+      name: 'Sage', role: 'Gözcü', color: 0x3ddca0, ultCost: 8,
+      abilities: {
+        Q: { name: 'Slow Orb', kind: 'proj', max: 1, start: 1, cd: 1.5, proj: { speed: 20, grav: 12, fuse: 2, delay: 0 }, zone: { type: 'slow', r: 5.5, dur: 6, slow: .5 } },
+        E: { name: 'Healing Orb', kind: 'target', max: 1, start: 1, cd: 1, regen: { sec: 45 }, heal: { rate: 20, dur: 5 } },
+        C: { name: 'Barrier Orb', kind: 'wall', max: 1, start: 1, cd: 1.5, zone: { type: 'barrier', len: 8, h: 4, thick: .8, dur: 20 } },
+        X: { name: 'Resurrection', kind: 'target', ult: true, cd: .5, delay: 3 }
+      }
+    },
+    clove: {
+      name: 'Clove', role: 'Kontrolcü', color: 0xff6fb5, ultCost: 8,
+      orb: { type: 'pick', dur: 6, range: 12 },
+      abilities: {
+        Q: { name: 'Meddle', kind: 'proj', max: 1, start: 1, cd: 1.4, proj: { speed: 22, grav: 10, fuse: 1.6, delay: .5 }, zone: { type: 'meddle', r: 6, dur: .9, decay: { rate: 20, dur: 3 } } },
+        E: { name: 'Ruse', kind: 'place', max: 2, start: 1, cd: 1, range: 35, zone: { type: 'ruse', r: 4.4, dur: 12 } },
+        C: { name: 'Pick-Me-Up', kind: 'self', needs: 'orb', cd: 1, buff: { hp: 40, armor: 20, speed: 1.25, dur: 7 } },
+        X: { name: 'Not Dead Yet', kind: 'self', ult: true, cd: .5, dur: 10 }
+      }
+    }
+  };
+  const AGENT_IDS = Object.keys(AGENTS);
+
+  /* Yük / bekleme / ulti puanı durumu — sunucu, online istemci (HUD) ve pratik modu aynı sınıfı kullanır. */
+  class AbilityState {
+    constructor(agent) { this.setAgent(agent); }
+    setAgent(agent) {
+      this.agent = AGENTS[agent] ? agent : 'jett';
+      const A = AGENTS[this.agent];
+      this.slots = {};
+      ['Q', 'E', 'C'].forEach(k => {
+        const d = A.abilities[k];
+        this.slots[k] = { c: d.needs ? null : d.start, cd: 0, reg: 0, kills: 0 };
+      });
+      this.pts = 0; this.cost = A.ultCost; this.xcd = 0;
+    }
+    def(k) { return AGENTS[this.agent].abilities[k]; }
+    resetRound() {                       // raunt başı: yük en az 'start' olur, bekleme sıfırlanır
+      ['Q', 'E', 'C'].forEach(k => {
+        const d = this.def(k), s = this.slots[k];
+        if (!d.needs) s.c = Math.max(s.c, d.start);
+        s.cd = 0; s.reg = 0;
+      });
+      this.xcd = 0;
+    }
+    can(k) {
+      if (k === 'X') return this.pts >= this.cost && this.xcd <= 0;
+      const s = this.slots[k], d = this.def(k);
+      if (!s || !d) return false;
+      if (s.cd > 0) return false;
+      return d.needs ? true : s.c > 0;     // needs:'orb' için orb kontrolünü çağıran yapar
+    }
+    use(k) {
+      if (k === 'X') { this.pts = 0; this.xcd = this.def('X').cd; return; }
+      const s = this.slots[k], d = this.def(k);
+      if (!d.needs) s.c--;
+      s.cd = d.cd;
+    }
+    addKill() {
+      this.pts = Math.min(this.cost, this.pts + 1);
+      ['Q', 'E', 'C'].forEach(k => {
+        const d = this.def(k), s = this.slots[k];
+        if (d.regen && d.regen.kills && s.c < d.max) {
+          if (++s.kills >= d.regen.kills) { s.kills = 0; s.c++; }
+        }
+      });
+    }
+    addPoint() { this.pts = Math.min(this.cost, this.pts + 1); }
+    tick(dt) {
+      this.xcd = Math.max(0, this.xcd - dt);
+      ['Q', 'E', 'C'].forEach(k => {
+        const d = this.def(k), s = this.slots[k];
+        s.cd = Math.max(0, s.cd - dt);
+        if (d.regen && d.regen.sec && s.c < d.max) { s.reg += dt; if (s.reg >= d.regen.sec) { s.reg = 0; s.c++; } }
+      });
+    }
+    snap() {
+      const o = { agent: this.agent, pts: this.pts, cost: this.cost, xcd: this.xcd };
+      ['Q', 'E', 'C'].forEach(k => { const s = this.slots[k]; o[k] = { c: s.c, cd: s.cd, reg: s.reg }; });
+      return o;
+    }
+    load(o) {
+      if (!o) return;
+      if (o.agent !== this.agent) this.setAgent(o.agent);
+      this.pts = o.pts; this.cost = o.cost; this.xcd = o.xcd || 0;
+      ['Q', 'E', 'C'].forEach(k => { Object.assign(this.slots[k], { c: o[k].c, cd: o[k].cd, reg: o[k].reg || 0 }); });
+    }
   }
-};
 
-// ---- Yetenek görsel efektleri ----
-function spawnSmoke(scene, pos) {
-  const g = new THREE.Group();
-  for (let i = 0; i < 8; i++) {
-    const s = new THREE.Mesh(
-      new THREE.SphereGeometry(.8 + Math.random() * .4, 8, 8),
-      new THREE.MeshBasicMaterial({ color: 0x667788, transparent: true, opacity: .5 })
-    );
-    s.position.set((Math.random() - .5) * 3, (Math.random() - .5) * 2 + 1, (Math.random() - .5) * 3);
-    g.add(s);
-  }
-  g.position.copy(pos);
-  scene.add(g);
-  const start = performance.now();
-  const iv = setInterval(() => {
-    const t = (performance.now() - start) / 1000;
-    g.children.forEach(c => c.material.opacity = .5 * Math.max(0, 1 - t / 6));
-    if (t > 6) { clearInterval(iv); scene.remove(g); }
-  }, 100);
-}
+  const norm = (x, y, z) => { const l = Math.hypot(x, y, z) || 1; return [x / l, y / l, z / l]; };
+  let seq = 1;
 
-function spawnFlash(scene, pos, cam) {
-  const g = new THREE.Mesh(
-    new THREE.SphereGeometry(.2, 8, 8),
-    new THREE.MeshBasicMaterial({ color: 0xffff00 })
-  );
-  g.position.copy(pos);
-  g.position.y += 1.6;
-  scene.add(g);
-  // Flaş ekranı
-  const fl = document.createElement('div');
-  fl.style.cssText = 'position:fixed;inset:0;background:#fff;z-index:99;opacity:.9;pointer-events:none;transition:opacity 1.5s';
-  document.body.appendChild(fl);
-  setTimeout(() => fl.style.opacity = 0, 50);
-  setTimeout(() => fl.remove(), 1600);
-  // Ses
-  PA.audio.flash();
-  setTimeout(() => scene.remove(g), 300);
-}
+  /* Olay üreticiler: sunucu da, pratik modu da bunu çağırır => iki mod birebir aynı veriyi görür. */
+  const ABIL = {
+    newId(prefix) { return (prefix || 'a') + (seq++); },
+    // Yatay duvarlar (Blaze: ileri uzanan çizgi, Barrier: eksene hizalı kalın duvar)
+    wallGeom(def, ox, oy, oz, dx, dz) {
+      const z = def.zone; let h = norm(dx, 0, dz);
+      if (!isFinite(h[0]) || (Math.abs(dx) + Math.abs(dz) < 1e-6)) h = [0, 0, -1];
+      if (z.type === 'firewall') {
+        const x0 = ox + h[0] * 1.8, z0 = oz + h[2] * 1.8;
+        return { x0, z0, x1: x0 + h[0] * z.len, z1: z0 + h[2] * z.len, y: oy, w: z.w, h: z.h };
+      }
+      // barrier: baskın eksene hizala
+      const alongX = Math.abs(h[2]) >= Math.abs(h[0]);          // oyuncu z yönüne bakıyorsa duvar x boyunca uzanır
+      const cx = ox + (alongX ? 0 : Math.sign(h[0]) * 4.5), cz = oz + (alongX ? Math.sign(h[2]) * 4.5 : 0);
+      const hx = alongX ? z.len / 2 : z.thick / 2, hz = alongX ? z.thick / 2 : z.len / 2;
+      return { x0: cx - hx, z0: cz - hz, x1: cx + hx, z1: cz + hz, y: Math.max(0, oy), h: z.h };
+    },
+    // Yetenek kullanım olayı (sunucu doğruladıktan sonra herkese yayınlanır)
+    castEvent(agent, slot, caster, team, o, d, extra) {
+      const def = AGENTS[agent].abilities[slot];
+      const ev = Object.assign({
+        id: ABIL.newId('i'), caster, team, agent, slot, aid: agent + '_' + slot, kind: def.kind,
+        ox: o[0], oy: o[1], oz: o[2], dx: d[0], dy: d[1], dz: d[2]
+      }, extra || {});
+      if (def.kind === 'wall') ev.geo = ABIL.wallGeom(def, o[0], o[1], o[2], d[0], d[2]);
+      return ev;
+    },
+    // Fırlatma çözülünce (patlama/yapışma) herkese gönderilen alan olayı
+    resolveEvent(ev, x, y, z, nx, ny, nz) {
+      const def = AGENTS[ev.agent].abilities[ev.slot], z0 = def.zone;
+      return Object.assign({ id: ev.id, aid: ev.aid, caster: ev.caster, team: ev.team, x, y, z, nx: nx || 0, ny: ny == null ? 1 : ny, nz: nz || 0, type: z0.type }, z0);
+    }
+  };
 
-function spawnFireball(scene, pos, yaw) {
-  const g = new THREE.Mesh(
-    new THREE.SphereGeometry(.3, 8, 8),
-    new THREE.MeshBasicMaterial({ color: 0xff5500 })
-  );
-  g.position.copy(pos);
-  g.position.y += 1.5;
-  scene.add(g);
-  const dir = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
-  let t = 0;
-  const iv = setInterval(() => {
-    t += .05;
-    g.position.addScaledVector(dir, 15 * .05);
-    if (t > .6) { clearInterval(iv); scene.remove(g); }
-  }, 50);
-}
-
-function spawnFireWall(scene, pos, yaw) {
-  const g = new THREE.Group();
-  const dir = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
-  for (let i = 0; i < 5; i++) {
-    const m = new THREE.Mesh(
-      new THREE.BoxGeometry(1.2, 1.5, .3),
-      new THREE.MeshBasicMaterial({ color: 0xff4400, transparent: true, opacity: .7 })
-    );
-    m.position.copy(pos).addScaledVector(dir, i * 1.5);
-    m.position.y += 1;
-    g.add(m);
-  }
-  scene.add(g);
-  setTimeout(() => scene.remove(g), 5000);
-}
-
-function spawnLeer(scene, pos, yaw) {
-  const g = new THREE.Mesh(
-    new THREE.SphereGeometry(.2, 8, 8),
-    new THREE.MeshBasicMaterial({ color: 0xaa44aa })
-  );
-  g.position.copy(pos);
-  g.position.y += 1.5;
-  scene.add(g);
-  const dir = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
-  let t = 0;
-  const iv = setInterval(() => {
-    t += .05;
-    g.position.addScaledVector(dir, 20 * .05);
-    if (t > .4) { clearInterval(iv); scene.remove(g); }
-  }, 50);
-}
-
-function spawnSlowOrb(scene, pos, yaw) {
-  const g = new THREE.Mesh(
-    new THREE.SphereGeometry(.4, 8, 8),
-    new THREE.MeshBasicMaterial({ color: 0x44aaff, transparent: true, opacity: .6 })
-  );
-  g.position.copy(pos);
-  g.position.y += 1.5;
-  scene.add(g);
-  const dir = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
-  let t = 0;
-  const iv = setInterval(() => {
-    t += .05;
-    g.position.addScaledVector(dir, 12 * .05);
-    if (t > .8) { clearInterval(iv); scene.remove(g); }
-  }, 50);
-}
-
-function spawnIceWall(scene, pos, yaw) {
-  const g = new THREE.Group();
-  const dir = new THREE.Vector3(Math.sin(yaw), 0, Math.cos(yaw));
-  for (let i = 0; i < 3; i++) {
-    const m = new THREE.Mesh(
-      new THREE.BoxGeometry(1.5, 2.5, .4),
-      new THREE.MeshStandardMaterial({ color: 0x88ccff, transparent: true, opacity: .8 })
-    );
-    m.position.copy(pos).addScaledVector(dir, 2);
-    m.position.y = 1.25;
-    m.position.x += (i - 1) * 1.6;
-    g.add(m);
-  }
-  scene.add(g);
-  setTimeout(() => scene.remove(g), 8000);
-}
-
-function reviveNearest(scene, P) {
-  // Pratik modda: hiçbir şey yapma (bot yok); online'da sunucu yönetir
-  P.hp = Math.min(100 + P.shield, P.hp + 100);
-}
+  return { AGENTS, AGENT_IDS, AbilityState, ABIL };
+});
