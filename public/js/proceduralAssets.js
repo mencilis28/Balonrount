@@ -109,6 +109,21 @@ PA.textures = () => PA._t || (PA._t = {
     for (let i = 0; i < 22; i++) { x.fillStyle = `rgba(${r() > .5 ? '255,255,255' : '80,170,230'},${.12 + r() * .2})`; x.beginPath(); x.moveTo(r() * w, r() * h); x.lineTo(r() * w, r() * h); x.lineTo(r() * w, r() * h); x.fill(); }
     x.strokeStyle = 'rgba(255,255,255,.7)'; x.lineWidth = 3; x.strokeRect(2, 2, w - 4, h - 4);
   }),
+  vent: cvTex(128, 128, (x, w, h) => {
+    x.fillStyle = '#252a31'; x.fillRect(0, 0, w, h);
+    x.strokeStyle = '#68717d'; x.lineWidth = 6; x.strokeRect(4, 4, w - 8, h - 8);
+    x.fillStyle = '#111418';
+    for (let y = 18; y < h - 14; y += 14) x.fillRect(14, y, w - 28, 6);
+    speckle(x, w, h, 600, .35, 31);
+  }),
+  canopy: cvTex(256, 256, (x, w, h) => {
+    x.fillStyle = '#2c343f'; x.fillRect(0, 0, w, h);
+    x.strokeStyle = '#15191f'; x.lineWidth = 4;
+    for (let i = 0; i <= w; i += 32) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, h); x.stroke(); }
+    for (let j = 0; j <= h; j += 64) { x.beginPath(); x.moveTo(0, j); x.lineTo(w, j); x.stroke(); }
+    x.fillStyle = 'rgba(212,160,23,.45)'; x.fillRect(0, h - 10, w, 10);
+    speckle(x, w, h, 1400, .3, 37);
+  }),
   siteA: PA.siteTex('A', '255,70,85'),
   siteB: PA.siteTex('B', '70,170,255')
 });
