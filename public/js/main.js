@@ -7,8 +7,8 @@ const animSt = st => ({ speed: st === 'walk' ? 4.5 : 0, dead: st === 'dead' }); 
 const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true });
 renderer.shadowMap.enabled = true;
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x1b2733);
-scene.fog = new THREE.Fog(0x1b2733, 30, 120);
+scene.background = new THREE.Color(0x6ec6ff);
+scene.fog = new THREE.Fog(0xa8dcff, 45, 155);
 const cam = new THREE.PerspectiveCamera(75, 1, .05, 300);
 cam.rotation.order = 'YXZ';
 scene.add(cam);
@@ -113,7 +113,7 @@ function makeBots() {
     g.traverse(o => {
       if (o.isMesh) {
         o.userData.mult = o.userData.part === 'head' ? 3 : o.userData.part === 'leg' ? .8 : 1;
-      o.userData.root = g;
+        o.userData.root = g;
         o.userData.owner = { bot: true, ref: null };
         g.userData.hitboxes.push(o);
         targets.push(o);
@@ -1016,4 +1016,4 @@ let last = performance.now(), netT = 0;
   }
   renderer.render(scene, cam);
 })(performance.now());
-})();
+})()
