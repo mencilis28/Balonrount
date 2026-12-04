@@ -1,250 +1,244 @@
+/* =====================================================================
+   proceduralAssets.js — Harici dosya YOK. Her şey Canvas / Three.js / Web Audio ile üretilir.
+   Geometri + materyal önbelleği, CanvasTexture'lar, sprite'lar ve ses motoru.
+   ===================================================================== */
 const PA = {};
+PA.rng = seed => { let s = (seed >>> 0) || 1; return () => (s = (Math.imul(s, 1664525) + 1013904223) >>> 0) / 4294967296; };
+PA.cache = { geo: {}, mat: {}, spr: {} };
 
-PA.tex = (draw, rx, ry) => {
-  const c = document.createElement('canvas');
-  c.width = c.height = 256;
-  const x = c.getContext('2d');
-  draw(x);
+PA.geo = {
+  box(w, h, d) { const k = 'b' + w + ',' + h + ',' + d; return PA.cache.geo[k] || (PA.cache.geo[k] = new THREE.BoxGeometry(w, h, d)); },
+  cylZ(r, l, seg = 10, r2 = r) { const k = 'cz' + r + ',' + l + ',' + seg + ',' + r2; return PA.cache.geo[k] || (PA.cache.geo[k] = new THREE.CylinderGeometry(r2, r, l, seg).rotateX(Math.PI / 2)); },
+  cylY(r, l, seg = 10, r2 = r) { const k = 'cy' + r + ',' + l + ',' + seg + ',' + r2; return PA.cache.geo[k] || (PA.cache.geo[k] = new THREE.CylinderGeometry(r2, r, l, seg)); },
+  sph(r, ws = 12, hs = 10) { const k = 's' + r + ',' + ws + ',' + hs; return PA.cache.geo[k] || (PA.cache.geo[k] = new THREE.SphereGeometry(r, ws, hs)); }
+};
+PA.mat = (color, metal = .35, rough = .6, emissive = 0, ei = 1) => {
+  const k = color + '|' + metal + '|' + rough + '|' + emissive + '|' + ei;
+  return PA.cache.mat[k] || (PA.cache.mat[k] = new THREE.MeshStandardMaterial({ color, metalness: metal, roughness: rough, emissive, emissiveIntensity: emissive ? ei : 0 }));
+};
+
+/* ---------------- Dokular ---------------- */
+const cvTex = (w, h, fn, repeat = true) => {
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const x = c.getContext('2d'); fn(x, w, h);
   const t = new THREE.CanvasTexture(c);
-  t.wrapS = t.wrapT = THREE.RepeatWrapping;
-  t.repeat.set(rx, ry);
+  if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.anisotropy = 4;
   return t;
 };
-
-const noise = (x, a) => {
-  for (let i = 0; i < 2500; i++) {
-    x.fillStyle = `rgba(0,0,0,${Math.random() * a})`;
-    x.fillRect(Math.random() * 256, Math.random() * 256, 2, 2);
-  }
+const speckle = (x, w, h, n, a, seed) => {
+  const r = PA.rng(seed);
+  for (let i = 0; i < n; i++) { x.fillStyle = `rgba(0,0,0,${r() * a})`; x.fillRect(r() * w, r() * h, 2, 2); }
+  for (let i = 0; i < n / 3; i++) { x.fillStyle = `rgba(255,255,255,${r() * a * .5})`; x.fillRect(r() * w, r() * h, 1, 1); }
 };
 
-PA.textures = () => ({
-  floor: PA.tex(x => {
-    x.fillStyle = '#2b3440'; x.fillRect(0, 0, 256, 256);
-    x.strokeStyle = '#161c24'; x.lineWidth = 3;
-    for (let i = 0; i <= 256; i += 32) {
-      x.beginPath(); x.moveTo(i, 0); x.lineTo(i, 256);
-      x.moveTo(0, i); x.lineTo(256, i); x.stroke();
+PA.siteTex = (letter, rgb) => cvTex(512, 512, (x, w, h) => {
+  const c = `rgb(${rgb})`, ca = a => `rgba(${rgb},${a})`;
+  x.clearRect(0, 0, w, h);
+  x.fillStyle = ca(.07); x.beginPath(); x.arc(256, 256, 245, 0, 7); x.fill();
+  x.strokeStyle = ca(.85); x.lineWidth = 8; x.beginPath(); x.arc(256, 256, 238, 0, 7); x.stroke();
+  x.lineWidth = 3; x.setLineDash([18, 12]); x.beginPath(); x.arc(256, 256, 210, 0, 7); x.stroke(); x.setLineDash([]);
+  x.lineWidth = 5; x.beginPath(); x.arc(256, 256, 150, 0, 7); x.stroke();
+  for (let i = 0; i < 4; i++) {                      // köşe işaretleri
+    x.save(); x.translate(256, 256); x.rotate(i * Math.PI / 2);
+    x.fillStyle = ca(.9); x.fillRect(-18, -250, 36, 40);
+    x.fillStyle = '#111'; for (let k = 0; k < 3; k++) x.fillRect(-18 + k * 12, -250, 6, 40);
+    x.restore();
+  }
+  x.font = 'bold 230px Arial'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  x.lineWidth = 10; x.strokeStyle = 'rgba(0,0,0,.6)'; x.strokeText(letter, 256, 270);
+  x.fillStyle = c; x.fillText(letter, 256, 270);
+}, false);
+
+PA.textures = () => PA._t || (PA._t = {
+  floor: cvTex(512, 512, (x, w, h) => {
+    const r = PA.rng(11);
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) {
+      const s = 44 + r() * 14 | 0; x.fillStyle = `rgb(${s},${s + 6},${s + 16})`; x.fillRect(i * 128, j * 128, 128, 128);
     }
-    noise(x, .3);
-  }, 16, 12),
-  wall: PA.tex(x => {
-    x.fillStyle = '#8a8d91'; x.fillRect(0, 0, 256, 256);
-    noise(x, .5);
-    x.strokeStyle = '#5d6064'; x.strokeRect(0, 0, 256, 256);
-  }, 4, 1),
-  crate: PA.tex(x => {
-    x.fillStyle = '#5b6b45'; x.fillRect(0, 0, 256, 256);
-    x.strokeStyle = '#e8c33a'; x.lineWidth = 14;
-    for (let i = -256; i < 256; i += 48) {
-      x.beginPath(); x.moveTo(i, 256); x.lineTo(i + 256, 0); x.stroke();
+    x.strokeStyle = '#10141a'; x.lineWidth = 4;
+    for (let i = 0; i <= 512; i += 128) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, 512); x.moveTo(0, i); x.lineTo(512, i); x.stroke(); }
+    x.strokeStyle = 'rgba(255,255,255,.07)'; x.lineWidth = 1;
+    for (let i = 3; i <= 512; i += 128) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, 512); x.moveTo(0, i); x.lineTo(512, i); x.stroke(); }
+    x.fillStyle = '#1b2028';
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) for (const [dx, dy] of [[12, 12], [116, 12], [12, 116], [116, 116]]) { x.beginPath(); x.arc(i * 128 + dx, j * 128 + dy, 3.5, 0, 7); x.fill(); }
+    x.strokeStyle = 'rgba(0,0,0,.25)'; x.lineWidth = 1;
+    for (let i = 0; i < 26; i++) { x.beginPath(); const a = r() * 512, b = r() * 512; x.moveTo(a, b); x.lineTo(a + r() * 60 - 30, b + r() * 60 - 30); x.stroke(); }
+    speckle(x, w, h, 4000, .3, 3);
+  }),
+  wall: cvTex(256, 256, (x, w, h) => {
+    x.fillStyle = '#7b8086'; x.fillRect(0, 0, w, h);
+    const g = x.createLinearGradient(0, 0, 0, h); g.addColorStop(0, 'rgba(255,255,255,.08)'); g.addColorStop(.8, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.35)');
+    x.fillStyle = g; x.fillRect(0, 0, w, h);
+    for (let i = 0; i < 4; i++) { x.fillStyle = '#4c5056'; x.fillRect(0, i * 64, w, 2); x.fillStyle = 'rgba(255,255,255,.12)'; x.fillRect(0, i * 64 + 2, w, 1); }
+    x.fillStyle = '#4c5056'; x.fillRect(0, 0, 2, h); x.fillRect(127, 0, 2, h);
+    x.fillStyle = '#34383d'; for (let i = 0; i < 4; i++) for (const bx of [8, 120, 136, 248]) { x.beginPath(); x.arc(bx, i * 64 + 10, 2, 0, 7); x.fill(); }
+    x.fillStyle = '#c9a227'; x.fillRect(0, 236, w, 6); x.fillStyle = '#222'; for (let i = 0; i < 256; i += 32) x.fillRect(i, 236, 16, 6);
+    speckle(x, w, h, 1800, .5, 5);
+  }),
+  crate: cvTex(256, 256, (x, w, h) => {
+    x.fillStyle = '#5a6a47'; x.fillRect(0, 0, w, h);
+    x.strokeStyle = '#2b351f'; x.lineWidth = 10; x.strokeRect(5, 5, 246, 246);
+    x.lineWidth = 6; x.beginPath(); x.moveTo(10, 10); x.lineTo(246, 246); x.moveTo(246, 10); x.lineTo(10, 246); x.stroke();
+    x.fillStyle = '#e0b92f'; for (const [px, py] of [[0, 0], [206, 0], [0, 206], [206, 206]]) { x.fillRect(px, py, 50, 12); x.fillRect(px, py, 12, 50); }
+    x.fillStyle = 'rgba(0,0,0,.5)'; x.fillRect(80, 112, 96, 30); x.fillStyle = '#d8d2b0'; x.font = 'bold 22px Arial'; x.textAlign = 'center'; x.textBaseline = 'middle'; x.fillText('CARGO', 128, 128);
+    x.fillStyle = '#1d2415'; for (const [px, py] of [[22, 22], [234, 22], [22, 234], [234, 234]]) { x.beginPath(); x.arc(px, py, 4, 0, 7); x.fill(); }
+    speckle(x, w, h, 2200, .35, 7);
+  }),
+  ramp: cvTex(256, 256, (x, w, h) => {
+    x.fillStyle = '#3d4450'; x.fillRect(0, 0, w, h);
+    x.fillStyle = '#2a3038'; for (let i = 0; i < 256; i += 16) x.fillRect(0, i, w, 6);
+    x.fillStyle = '#d4a017'; for (let i = -256; i < 256; i += 48) { x.save(); x.translate(i, 0); x.beginPath(); x.moveTo(0, 0); x.lineTo(24, 0); x.lineTo(24 + 24, 24); x.lineTo(24, 24); x.fill(); x.restore(); }
+    x.fillStyle = '#d4a017'; x.fillRect(0, 0, 6, h); x.fillRect(250, 0, 6, h);
+    speckle(x, w, h, 2200, .35, 9);
+  }),
+  barrier: cvTex(256, 256, (x, w, h) => {
+    x.clearRect(0, 0, w, h);
+    const g = x.createLinearGradient(0, 0, 0, h); g.addColorStop(0, 'rgba(60,200,255,.55)'); g.addColorStop(1, 'rgba(20,100,200,.25)');
+    x.fillStyle = g; x.fillRect(0, 0, w, h);
+    x.strokeStyle = 'rgba(160,240,255,.9)'; x.lineWidth = 2;
+    for (let j = 0; j < 8; j++) for (let i = 0; i < 6; i++) {          // petek
+      const cx = i * 48 + (j % 2 ? 24 : 0), cy = j * 32 + 16;
+      x.beginPath(); for (let k = 0; k < 6; k++) { const a = Math.PI / 3 * k + Math.PI / 6; x.lineTo(cx + Math.cos(a) * 20, cy + Math.sin(a) * 20); } x.closePath(); x.stroke();
     }
-    x.strokeStyle = '#2c3520'; x.lineWidth = 8; x.strokeRect(4, 4, 248, 248);
-    noise(x, .3);
-  }, 1, 1),
-  barrier: PA.tex(x => {
-    x.fillStyle = '#0a3a5a'; x.fillRect(0, 0, 256, 256);
-    x.strokeStyle = '#33ccff'; x.lineWidth = 2;
-    for (let i = 0; i < 256; i += 16) {
-      x.beginPath(); x.moveTo(i, 0); x.lineTo(i + 16, 8); x.lineTo(i, 16); x.stroke();
-    }
-    for (let j = 0; j < 256; j += 16) x.strokeRect(0, j, 256, 1);
-  }, 20, 1),
-  siteA: PA.tex(x => {
-    x.fillStyle = '#3a1010'; x.fillRect(0, 0, 256, 256);
-    x.fillStyle = '#ff4655'; x.font = 'bold 180px Arial';
-    x.textAlign = 'center'; x.textBaseline = 'middle';
-    x.fillText('A', 128, 128);
-    noise(x, .2);
-  }, 1, 1),
-  siteB: PA.tex(x => {
-    x.fillStyle = '#101a3a'; x.fillRect(0, 0, 256, 256);
-    x.fillStyle = '#33aaff'; x.font = 'bold 180px Arial';
-    x.textAlign = 'center'; x.textBaseline = 'middle';
-    x.fillText('B', 128, 128);
-    noise(x, .2);
-  }, 1, 1)
+  }),
+  ice: cvTex(256, 256, (x, w, h) => {
+    const g = x.createLinearGradient(0, 0, w, h); g.addColorStop(0, '#c9f1ff'); g.addColorStop(.5, '#7fd0ff'); g.addColorStop(1, '#b6e8ff');
+    x.fillStyle = g; x.fillRect(0, 0, w, h);
+    const r = PA.rng(21);
+    for (let i = 0; i < 22; i++) { x.fillStyle = `rgba(${r() > .5 ? '255,255,255' : '80,170,230'},${.12 + r() * .2})`; x.beginPath(); x.moveTo(r() * w, r() * h); x.lineTo(r() * w, r() * h); x.lineTo(r() * w, r() * h); x.fill(); }
+    x.strokeStyle = 'rgba(255,255,255,.7)'; x.lineWidth = 3; x.strokeRect(2, 2, w - 4, h - 4);
+  }),
+  siteA: PA.siteTex('A', '255,70,85'),
+  siteB: PA.siteTex('B', '70,170,255')
 });
 
-// ---- SES MOTORU ----
+/* Sprite dokuları (duman, ateş, parıltı, muzzle flaş) */
+PA.sprite = name => {
+  if (PA.cache.spr[name]) return PA.cache.spr[name];
+  const t = cvTex(128, 128, (x, w, h) => {
+    x.clearRect(0, 0, w, h);
+    if (name === 'flare') {                                      // 4 köşeli yıldız
+      const g = x.createRadialGradient(64, 64, 0, 64, 64, 64); g.addColorStop(0, 'rgba(255,255,220,1)'); g.addColorStop(.3, 'rgba(255,190,70,.9)'); g.addColorStop(1, 'rgba(255,120,0,0)');
+      x.fillStyle = g; x.fillRect(0, 0, w, h);
+      x.fillStyle = 'rgba(255,230,150,.9)'; x.beginPath(); x.moveTo(64, 0); x.lineTo(72, 64); x.lineTo(64, 128); x.lineTo(56, 64); x.fill();
+      x.beginPath(); x.moveTo(0, 64); x.lineTo(64, 56); x.lineTo(128, 64); x.lineTo(64, 72); x.fill();
+    } else {
+      const g = x.createRadialGradient(64, 64, 0, 64, 64, 64);
+      if (name === 'puff') { g.addColorStop(0, 'rgba(255,255,255,.95)'); g.addColorStop(.55, 'rgba(255,255,255,.55)'); g.addColorStop(1, 'rgba(255,255,255,0)'); }
+      else { g.addColorStop(0, 'rgba(255,255,255,1)'); g.addColorStop(.4, 'rgba(255,255,255,.5)'); g.addColorStop(1, 'rgba(255,255,255,0)'); }
+      x.fillStyle = g; x.fillRect(0, 0, w, h);
+    }
+  }, false);
+  return PA.cache.spr[name] = t;
+};
+
+/* ---------------- Ses motoru (Web Audio) ---------------- */
 PA.audio = (() => {
-  let ctx, nb;
+  let ctx = null, master = null, nbuf = null;
   const init = () => {
-    if (ctx) return;
+    if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
     ctx = new (window.AudioContext || window.webkitAudioContext)();
-    nb = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
-    const d = nb.getChannelData(0);
-    for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    master = ctx.createGain(); master.gain.value = .75;
+    const comp = ctx.createDynamicsCompressor(); master.connect(comp); comp.connect(ctx.destination);
+    nbuf = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate);
+    const d = nbuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
   };
-  const noise = (dur, f, g, type = 'lowpass', q = 1) => {
-    init();
-    const s = ctx.createBufferSource(); s.buffer = nb;
-    const fl = ctx.createBiquadFilter(); fl.type = type; fl.frequency.value = f; fl.Q.value = q;
-    const ga = ctx.createGain();
-    ga.gain.setValueAtTime(g, ctx.currentTime);
-    ga.gain.exponentialRampToValueAtTime(.001, ctx.currentTime + dur);
-    s.connect(fl).connect(ga).connect(ctx.destination);
-    s.start(); s.stop(ctx.currentTime + dur);
+  const noise = (dur, f0, g, type = 'lowpass', q = 1, f1 = f0, d = 0, attack = 0) => {
+    init(); const t = ctx.currentTime + d;
+    const s = ctx.createBufferSource(); s.buffer = nbuf;
+    const fl = ctx.createBiquadFilter(); fl.type = type; fl.Q.value = q;
+    fl.frequency.setValueAtTime(f0, t); if (f1 !== f0) fl.frequency.exponentialRampToValueAtTime(Math.max(30, f1), t + dur);
+    const ga = ctx.createGain(); g = Math.max(.0004, g);
+    if (attack) { ga.gain.setValueAtTime(.0004, t); ga.gain.exponentialRampToValueAtTime(g, t + attack); } else ga.gain.setValueAtTime(g, t);
+    ga.gain.exponentialRampToValueAtTime(.0004, t + dur);
+    s.connect(fl); fl.connect(ga); ga.connect(master);
+    s.start(t, Math.random() * .5); s.stop(t + dur + .05);
   };
-  const osc = (f0, f1, dur, g, type = 'sine') => {
-    init();
+  const tone = (f0, f1, dur, g, type = 'sine', d = 0, attack = .004) => {
+    init(); const t = ctx.currentTime + d;
     const o = ctx.createOscillator(); o.type = type;
-    o.frequency.setValueAtTime(f0, ctx.currentTime);
-    o.frequency.exponentialRampToValueAtTime(f1, ctx.currentTime + dur);
-    const ga = ctx.createGain();
-    ga.gain.setValueAtTime(g, ctx.currentTime);
-    ga.gain.exponentialRampToValueAtTime(.001, ctx.currentTime + dur);
-    o.connect(ga).connect(ctx.destination);
-    o.start(); o.stop(ctx.currentTime + dur);
+    o.frequency.setValueAtTime(f0, t); if (f1 !== f0) o.frequency.exponentialRampToValueAtTime(Math.max(20, f1), t + dur);
+    const ga = ctx.createGain(); g = Math.max(.0004, g);
+    ga.gain.setValueAtTime(.0004, t); ga.gain.exponentialRampToValueAtTime(g, t + attack); ga.gain.exponentialRampToValueAtTime(.0004, t + dur);
+    o.connect(ga); ga.connect(master); o.start(t); o.stop(t + dur + .05);
   };
-  const SND = {
-    classic: [.15, 2500, .4], shorty: [.2, 1800, .7], frenzy: [.1, 3000, .35],
-    ghost: [.12, 2200, .3], sheriff: [.28, 1500, .7],
-    stinger: [.08, 3500, .3], spectre: [.1, 3500, .35],
-    bucky: [.25, 1600, .7], judge: [.15, 2000, .5],
-    bulldog: [.13, 2200, .5], guardian: [.3, 1500, .65],
-    phantom: [.16, 1800, .55], vandal: [.18, 2000, .6],
-    marshal: [.35, 1200, .75], outlaw: [.4, 1000, .8], operator: [.5, 900, .9],
-    ares: [.12, 2400, .45], odin: [.14, 2200, .5],
-    knife: [.12, 6000, .15]
+  const arp = (notes, step, dur, g, type = 'triangle') => notes.forEach((f, i) => tone(f, f, dur, g, type, i * step));
+
+  // [gövde süresi, alçak geçiren frekans, kazanç]  sınıfa göre
+  const CLS = { pistol: [.12, 2800, .4], smg: [.09, 3200, .3], shotgun: [.3, 1300, .85], rifle: [.16, 2000, .55], sniper: [.5, 800, .95], mg: [.12, 2200, .5] };
+  const TUNE = { shorty: 1.1, vandal: 1.12, sheriff: 1.25, bulldog: .95, judge: 1.05, odin: 1.15, ghost: .9 };
+
+  const SFX = {
+    jett_Q: v => { noise(.45, 400, .35 * v, 'bandpass', 1.5, 2600); tone(300, 900, .35, .15 * v, 'sine'); },
+    jett_E: v => { noise(.28, 2400, .4 * v, 'bandpass', 1, 600); },
+    jett_C: v => { tone(160, 70, .25, .35 * v, 'sine'); },
+    jett_X: v => { tone(3000, 4600, .25, .25 * v, 'triangle'); noise(.3, 5000, .3 * v, 'highpass'); tone(1800, 2600, .4, .15 * v, 'sine', .08); },
+    phoenix_Q: v => { tone(1900, 900, .5, .2 * v, 'sine'); },
+    phoenix_E: v => { tone(200, 90, .2, .3 * v, 'square'); },
+    phoenix_C: v => { noise(.9, 500, .5 * v, 'lowpass', 1, 1600, 0, .25); noise(.9, 3000, .18 * v, 'highpass', 1, 1500, .05); },
+    phoenix_X: v => arp([523, 659, 784, 1047], .08, .35, .18 * v, 'triangle'),
+    reyna_Q: v => { tone(180, 360, .6, .3 * v, 'sine'); tone(540, 720, .5, .12 * v, 'triangle', .1); },
+    reyna_E: v => { noise(.5, 3000, .3 * v, 'bandpass', 2, 500); tone(900, 200, .5, .15 * v, 'sawtooth'); },
+    reyna_C: v => { tone(1400, 2200, .3, .18 * v, 'sawtooth'); },
+    reyna_X: v => { tone(110, 110, 1, .3 * v, 'sawtooth'); tone(165, 165, 1, .18 * v, 'sawtooth'); noise(1, 300, .3 * v, 'lowpass', 1, 1200, 0, .5); },
+    sage_Q: v => { tone(500, 200, .3, .2 * v, 'sine'); noise(.3, 700, .2 * v, 'bandpass', 4, 300); },
+    sage_E: v => arp([660, 880, 1320], .07, .4, .17 * v, 'sine'),
+    sage_C: v => { arp([1568, 1976, 2349, 2637], .05, .5, .12 * v, 'triangle'); noise(.4, 5500, .15 * v, 'highpass'); },
+    sage_X: v => arp([392, 494, 587, 784, 988], .15, .8, .15 * v, 'sine'),
+    clove_Q: v => { tone(300, 120, .2, .2 * v, 'sine'); tone(500, 800, .15, .1 * v, 'triangle', .05); },
+    clove_E: v => { noise(.4, 900, .3 * v, 'lowpass', 1, 400); },
+    clove_C: v => { tone(300, 900, .3, .25 * v, 'sine'); },
+    clove_X: v => { noise(.8, 200, .5 * v, 'lowpass', 1, 60); arp([262, 330, 392], .1, .6, .15 * v, 'triangle'); },
+    r_smoke: v => { noise(.7, 700, .35 * v, 'lowpass', 1, 300); tone(120, 60, .3, .3 * v, 'sine'); },
+    r_flash: v => { noise(.18, 4500, .55 * v, 'highpass'); tone(3200, 3200, .9, .18 * v, 'sine', .02); },
+    r_fire: v => { tone(150, 60, .3, .35 * v, 'sine'); noise(1.2, 1400, .4 * v, 'lowpass', 1, 600, 0, .08); },
+    r_slow: v => { tone(300, 60, .5, .25 * v, 'sine'); noise(.5, 500, .18 * v, 'bandpass', 3, 200); },
+    r_leer: v => { tone(1800, 600, .3, .2 * v, 'square'); noise(.2, 3500, .15 * v, 'highpass'); },
+    r_meddle: v => { tone(200, 40, .5, .45 * v, 'sine'); noise(.5, 900, .4 * v, 'lowpass', 1, 200); tone(700, 300, .35, .12 * v, 'triangle', .05); },
+    r_ruse: v => { noise(.6, 700, .35 * v, 'lowpass', 1, 250); },
+    r_barrier: v => { arp([1319, 1760, 2093], .04, .45, .12 * v, 'triangle'); },
   };
-  return {
+
+  const api = {
     init,
     shot(id, v = 1) {
-      const p = SND[id] || SND.classic;
-      noise(p[0], p[1], p[2] * v);
-      osc(180, 40, p[0], p[2] * .6 * v, 'square');
+      const w = WEAPONS[id] || WEAPONS.classic, c = CLS[w.cls];
+      if (w.cls === 'melee') return noise(.14, 1500, .28 * v, 'bandpass', 1, 3200);
+      if (w.cls === 'blade') { noise(.18, 2500, .25 * v, 'bandpass', 2, 6000); return tone(4200, 5200, .12, .15 * v, 'triangle'); }
+      const k = (TUNE[id] || 1) * v, sil = w.silenced ? .45 : 1;
+      noise(c[0], c[1] * (w.silenced ? .5 : 1), c[2] * k * sil);
+      tone(w.cls === 'sniper' ? 120 : 190, 40, c[0], c[2] * .6 * k * sil, 'square');
+      if (!w.silenced) noise(.04, 6500, c[2] * .5 * k, 'highpass');
+      if (w.cls === 'shotgun') { noise(.35, 600, .5 * k, 'lowpass', 1, 200, .02); tone(90, 30, .3, .4 * k, 'sine'); }
+      if (w.cls === 'sniper') noise(.9, 500, .35 * k, 'lowpass', 1, 150, .12);
+      if (w.cls === 'mg') tone(80, 40, .1, .3 * k, 'sine');
     },
-    click() { osc(900, 500, .04, .2, 'square'); },
-    reload() {
-      noise(.08, 4000, .3, 'highpass');
-      setTimeout(() => osc(300, 150, .1, .3, 'square'), 500);
-      setTimeout(() => noise(.1, 3000, .4, 'highpass'), 900);
+    click() { tone(900, 500, .04, .2, 'square'); },
+    deny() { tone(180, 120, .18, .25, 'sawtooth'); },
+    equip(cls) { noise(.06, 2500, .2, 'highpass'); tone(cls === 'melee' ? 1400 : 500, 300, .06, .12, 'square', .04); },
+    reload(cls) {
+      noise(.08, 4000, .3, 'highpass'); tone(300, 150, .1, .25, 'square', .35);
+      noise(.1, 3000, .4, 'highpass', 1, 3000, .7); if (cls === 'shotgun') tone(200, 100, .08, .3, 'square', 1.1);
     },
-    step() { noise(.06, 400, .15); },
-    head() { osc(2200, 1800, .35, .3, 'triangle'); osc(3300, 2900, .35, .2, 'triangle'); },
-    hit() { osc(500, 300, .08, .25, 'square'); },
-    buy() { osc(600, 900, .1, .25, 'triangle'); setTimeout(() => osc(900, 1300, .12, .25, 'triangle'), 90); },
-    spikeBeep() { osc(1800, 1800, .06, .25, 'square'); },
-    spikePlant() { osc(400, 200, .3, .4, 'square'); setTimeout(() => osc(600, 300, .3, .4, 'square'), 200); },
-    spikeExplode() {
-      noise(.8, 400, 1.0);
-      osc(80, 20, .8, .8, 'sawtooth');
-    },
-    flash() { noise(.15, 4000, .5, 'highpass'); osc(2000, 3000, .3, .3, 'triangle'); },
-    heal() { osc(400, 800, .4, .3, 'sine'); },
-    smoke() { noise(.5, 800, .3); }
+    step(v = 1) { noise(.06, 400, .14 * v); },
+    land() { noise(.12, 300, .22); },
+    head() { tone(2200, 1800, .35, .3, 'triangle'); tone(3300, 2900, .35, .2, 'triangle'); },
+    hit() { tone(500, 300, .08, .25, 'square'); },
+    hurt() { tone(220, 110, .15, .3, 'sawtooth'); noise(.1, 800, .3); },
+    buy() { tone(600, 900, .1, .25, 'triangle'); tone(900, 1300, .12, .25, 'triangle', .09); },
+    plantStart() { tone(700, 700, .08, .2, 'square'); },
+    plant() { tone(400, 200, .3, .4, 'square'); tone(600, 300, .3, .4, 'square', .2); noise(.2, 2000, .3, 'highpass'); },
+    beep(u = 0) { tone(1800 + u * 600, 1800 + u * 600, .07, .28, 'square'); },
+    defuseTick() { tone(1200, 1500, .06, .15, 'square'); },
+    defused() { arp([880, 1175, 1760], .08, .3, .25, 'triangle'); },
+    explode() { noise(1.4, 500, 1.1, 'lowpass', 1, 80); tone(90, 20, 1, .9, 'sawtooth'); noise(.4, 3000, .6, 'highpass', 1, 800); },
+    roundStart() { tone(220, 330, .4, .3, 'sawtooth'); tone(330, 440, .4, .3, 'sawtooth', .25); },
+    win() { arp([523, 659, 784, 1047], .12, .5, .22, 'triangle'); },
+    lose() { arp([392, 330, 262, 196], .15, .5, .22, 'triangle'); },
+    ability(aid, v = 1) { (SFX[aid] || SFX.jett_C)(v); },
+    resolve(type, v = 1) { (SFX['r_' + type] || SFX.r_smoke)(v); },
+    heal() { arp([660, 880, 1100], .06, .3, .16, 'sine'); }
   };
+  return api;
 })();
-
-// ---- AJAN MODELÄ° (eklemli) ----
-PA.buildAgent = (color, team) => {
-  const g = new THREE.Group();
-  const mat = (c) => new THREE.MeshStandardMaterial({ color: c, roughness: .7 });
-  const part = (geo, c, px, py, pz, parent) => {
-    const m = new THREE.Mesh(geo, mat(c));
-    m.position.set(px, py, pz);
-    m.castShadow = true;
-    parent.add(m);
-    return m;
-  };
-  const hips = new THREE.Group(); hips.position.y = 1.0; g.add(hips);
-  part(new THREE.BoxGeometry(.45, .35, .25), color, 0, 0, 0, hips);
-  const torso = new THREE.Group(); torso.position.y = .25; hips.add(torso);
-  part(new THREE.BoxGeometry(.5, .6, .28), color, 0, .3, 0, torso);
-  const head = new THREE.Group(); head.position.y = .7; torso.add(head);
-  part(new THREE.SphereGeometry(.14, 12, 12), 0xddbb99, 0, 0, 0, head);
-  const lArm = new THREE.Group(); lArm.position.set(-.3, .55, 0); torso.add(lArm);
-  part(new THREE.BoxGeometry(.12, .5, .12), color, 0, -.25, 0, lArm);
-  const rArm = new THREE.Group(); rArm.position.set(.3, .55, 0); torso.add(rArm);
-  part(new THREE.BoxGeometry(.12, .5, .12), color, 0, -.25, 0, rArm);
-  const lLeg = new THREE.Group(); lLeg.position.set(-.12, -.17, 0); hips.add(lLeg);
-  part(new THREE.BoxGeometry(.16, .6, .16), 0x333344, 0, -.3, 0, lLeg);
-  const rLeg = new THREE.Group(); rLeg.position.set(.12, -.17, 0); hips.add(rLeg);
-  part(new THREE.BoxGeometry(.16, .6, .16), 0x333344, 0, -.3, 0, rLeg);
-  g.userData = { hips, torso, head, lArm, rArm, lLeg, rLeg, team, phase: 0, state: 'idle' };
-  return g;
-};
-
-PA.animateAgent = (g, dt, state) => {
-  const u = g.userData;
-  u.state = state;
-  const speed = state === 'run' ? 12 : state === 'walk' ? 7 : 2;
-  u.phase += dt * speed;
-  const s = Math.sin(u.phase);
-  if (state === 'run' || state === 'walk') {
-    const amp = state === 'run' ? .8 : .4;
-    u.lLeg.rotation.x = s * amp;
-    u.rLeg.rotation.x = -s * amp;
-    u.lArm.rotation.x = -s * .6;
-    u.rArm.rotation.x = s * .6;
-    u.torso.rotation.z = s * .05;
-    u.hips.position.y = 1.0 + Math.abs(s) * .04;
-  } else if (state === 'dead') {
-    g.rotation.z = Math.min(Math.PI / 2, g.rotation.z + dt * 3);
-    g.position.y = Math.max(0, g.position.y - dt * 2);
-  } else {
-    u.torso.rotation.z = Math.sin(u.phase) * .02;
-    u.lArm.rotation.x = .1;
-    u.rArm.rotation.x = .1;
-    u.lLeg.rotation.x = 0;
-    u.rLeg.rotation.x = 0;
-    u.hips.position.y = 1.0;
-  }
-};
-
-// ---- Dummy (hedef) ----
-PA.dummy = (color) => {
-  const g = PA.buildAgent(color, 'dummy');
-  g.userData.hitboxes = [];
-  g.traverse(o => {
-    if (o.isMesh) {
-      const p = o.position;
-      o.userData.mult = p.y > 1.5 ? 3 : p.y < 1.0 ? .8 : 1;
-      o.userData.owner = g;
-      g.userData.hitboxes.push(o);
-    }
-  });
-  return g;
-};
-
-// ---- Silah Modeli ----
-PA.buildWeaponModel = (id) => {
-  const g = new THREE.Group();
-  const mat = (c, m = .7, r = .4) => new THREE.MeshStandardMaterial({ color: c, metalness: m, roughness: r });
-  const bx = (w, h, d, x, y, z, c = 0x222222) => {
-    const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat(c));
-    m.position.set(x, y, z); g.add(m); return m;
-  };
-  const cy = (r, l, x, y, z, c = 0x111111) => {
-    const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, l, 10), mat(c));
-    m.rotation.x = Math.PI / 2; m.position.set(x, y, z); g.add(m); return m;
-  };
-  let muzzle = -.3;
-  if (id === 'knife') { bx(.02, .04, .3, 0, 0, -.15, 0xcccccc); bx(.03, .03, .12, 0, -.02, .05, 0x442211); muzzle = -.3; }
-  else if (id === 'classic') { bx(.05, .07, .2, 0, 0, -.1); cy(.012, .1, 0, .01, -.25); bx(.04, .1, .05, 0, -.08, 0, 0x333333); muzzle = -.3; }
-  else if (id === 'sheriff') { bx(.06, .08, .22, 0, 0, -.1, 0x888888); cy(.018, .2, 0, .02, -.28); bx(.045, .12, .06, 0, -.09, .02, 0x553311); muzzle = -.38; }
-  else if (id === 'shorty') { bx(.07, .1, .3, 0, 0, -.15); cy(.03, .15, 0, .02, -.32); bx(.05, .12, .05, 0, -.1, 0, 0x333333); muzzle = -.4; }
-  else if (id === 'frenzy') { bx(.06, .09, .18, 0, 0, -.09, 0x777777); cy(.015, .12, 0, .02, -.2); bx(.04, .14, .06, 0, -.09, .02, 0x333333); muzzle = -.26; }
-  else if (id === 'ghost') { bx(.06, .09, .22, 0, 0, -.11, 0x666666); cy(.02, .2, 0, .02, -.28, 0x222222); bx(.045, .12, .06, 0, -.09, .02, 0x333333); muzzle = -.38; }
-  else if (id === 'stinger') { bx(.07, .1, .35, 0, 0, -.18); cy(.013, .15, 0, .02, -.42); bx(.05, .16, .06, 0, -.11, -.15, 0x333333); bx(.04, .1, .05, 0, -.07, .02); muzzle = -.5; }
-  else if (id === 'spectre') { bx(.06, .09, .4, 0, 0, -.2); cy(.012, .15, 0, .02, -.5); bx(.04, .16, .05, 0, -.12, -.15, 0x333333); bx(.04, .1, .05, 0, -.08, .02); bx(.03, .03, .1, 0, .07, -.2, 0x00aaff); muzzle = -.58; }
-  else if (id === 'bucky') { bx(.07, .1, .5, 0, 0, -.25); cy(.035, .35, 0, .02, -.55, 0x222222); bx(.05, .14, .06, 0, -.1, .1, 0x553311); muzzle = -.72; }
-  else if (id === 'judge') { bx(.08, .11, .45, 0, 0, -.22); cy(.04, .3, 0, .02, -.5, 0x222222); bx(.06, .12, .06, 0, -.1, .1, 0x553311); bx(.04, .12, .05, 0, -.06, -.1); muzzle = -.65; }
-  else if (id === 'bulldog') { bx(.06, .1, .5, 0, 0, -.25); cy(.013, .3, 0, .03, -.58); bx(.04, .18, .06, 0, -.13, -.2, 0x333333); bx(.05, .1, .2, 0, -.01, .1, 0x553311); muzzle = -.75; }
-  else if (id === 'guardian') { bx(.06, .1, .55, 0, 0, -.28, 0x888888); cy(.015, .4, 0, .03, -.7); bx(.04, .16, .06, 0, -.13, -.2, 0x333333); bx(.05, .1, .25, 0, -.01, .15, 0x553311); bx(.03, .06, .1, 0, .08, -.3); muzzle = -.92; }
-  else if (id === 'phantom') { bx(.06, .1, .55, 0, 0, -.28); cy(.013, .3, 0, .03, -.62, 0x222222); bx(.04, .18, .06, 0, -.13, -.2, 0x333333); bx(.05, .1, .22, 0, -.01, .12, 0x553311); muzzle = -.8; }
-  else if (id === 'vandal') { bx(.06, .1, .5, 0, 0, -.25); cy(.013, .35, 0, .03, -.65); bx(.04, .18, .06, 0, -.13, -.2, 0x333333); bx(.05, .1, .2, 0, -.01, .1, 0x553311); bx(.03, .04, .08, 0, .08, -.3); muzzle = -.82; }
-  else if (id === 'marshal') { bx(.05, .1, .6, 0, 0, -.3, 0xaa8855); cy(.014, .45, 0, .03, -.78); bx(.04, .14, .06, 0, -.12, -.15, 0x333333); bx(.05, .08, .3, 0, -.01, .2, 0x553311); bx(.03, .05, .12, 0, .08, -.3); muzzle = -1.0; }
-  else if (id === 'outlaw') { bx(.06, .1, .65, 0, 0, -.32, 0xaa7733); cy(.016, .5, 0, .03, -.85); bx(.04, .16, .06, 0, -.13, -.2, 0x333333); bx(.05, .1, .25, 0, -.01, .18, 0x553311); muzzle = -1.1; }
-  else if (id === 'operator') { bx(.06, .1, .7, 0, 0, -.35); cy(.015, .5, 0, .03, -.95); bx(.05, .08, .2, 0, -.01, .15, 0x335533); const s = new THREE.Mesh(new THREE.CylinderGeometry(.03, .03, .3, 12), mat(0x111111, .8)); s.rotation.x = Math.PI / 2; s.position.set(0, .1, -.35); g.add(s); bx(.04, .12, .05, 0, -.1, -.25, 0x333333); muzzle = -1.2; }
-  else if (id === 'ares') { bx(.08, .12, .7, 0, 0, -.35); cy(.018, .4, 0, .03, -.88); bx(.06, .18, .08, 0, -.13, -.2, 0x333333); bx(.06, .1, .3, 0, -.01, .15, 0x553311); const d = new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, .15, 12), mat(0x222222)); d.rotation.x = Math.PI / 2; d.position.set(0, -.05, -.15); g.add(d); muzzle = -1.1; }
-  else if (id === 'odin') { bx(.09, .13, .8, 0, 0, -.4); cy(.02, .5, 0, .03, -1.0); bx(.07, .2, .08, 0, -.14, -.25, 0x333333); bx(.06, .12, .35, 0, -.01, .15, 0x553311); const d = new THREE.Mesh(new THREE.CylinderGeometry(.07, .07, .18, 12), mat(0x222222)); d.rotation.x = Math.PI / 2; d.position.set(0, -.05, -.18); g.add(d); muzzle = -1.3; }
-  else { bx(.06, .1, .5, 0, 0, -.25); cy(.013, .35, 0, .03, -.65); muzzle = -.82; }
-
-  const mf = new THREE.Mesh(new THREE.BoxGeometry(.08, .08, .08), new THREE.MeshBasicMaterial({ color: 0xffcc33 }));
-  mf.position.set(0, .02, muzzle); mf.visible = false; g.add(mf);
-  const lt = new THREE.PointLight(0xffaa33, 0, 6); lt.position.copy(mf.position); g.add(lt);
-  g.userData = { mf, lt };
-  return g;
-};
