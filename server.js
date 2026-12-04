@@ -7,7 +7,7 @@ const express = require('express');
 const http = require('http');
 const path = require('path');
 const { Server } = require('socket.io');
-const { WEAPONS, ECON } = require('./public/js/weapons.js');
+const { WEAPONS, ECON, hasOwn } = require('./public/js/weapons.js');
 const { AGENTS, AGENT_IDS, AbilityState, ABIL } = require('./public/js/agents.js');
 
 const app = express();
@@ -15,7 +15,10 @@ const srv = http.createServer(app);
 const io = new Server(srv);
 app.use(express.static(path.join(__dirname, 'public')));
 
-const rooms = {};
+const rooms = Object.create(null);          // 'constructor' gibi anahtarlar oda sayılmasın
+const dict = () => Object.create(null);
+const rt = r => Math.max(0, Math.round(r.t * 10) / 10);   // 18.999999 gibi kayan nokta artıklarını istemciye gönderme
+const cleanName = n => String(n == null ? '' : n).replace(/[<>&"'`\\]/g, '').trim().slice(0, 14) || 'Oyuncu';
 const DT = .1;
 const now = () => Date.now() / 1000;
 const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
@@ -47,11 +50,11 @@ function startRound(r) {
   r.round++;
   if (r.round > ECON.ROUNDS) return endMatch(r);
   r.phase = 'buy'; r.t = ECON.BUY_TIME; r.roundRewardApplied = false;
-  r.zones = []; r.orbs = []; r.pending = []; r.flights = {}; r.plant = null; r.defuse = null; r.defCheck = 0;
+  r.zones = []; r.orbs = []; r.pending = []; r.flights = dict(); r.plant = null; r.defuse = null; r.defCheck = 0;
   r.spike = newSpike(); r.dirty = new Set(); r.n = 0;
   players(r).forEach(p => {
     if (!p.survived) { p.primary = null; p.side = 'classic'; p.armor = 0; }   // ölenler silah/kalkan kaybeder, hayatta kalanlar korur
-    p.survived = false; p.hp = 100; p.nde = null; p.st = {}; p.planting = false; p.defusing = false;
+    p.survived = false; p.hp = 100; p.nde = null; p.st = {}; p.planting = false; p.defusing = false; p.free = true;
     p.ab.resetRound();
   });
   emit(r, 'round', { round: r.round, scores: r.scores, phase: 'buy', t: r.t, players: list(r) });
@@ -111,7 +114,7 @@ function onDeath(r, t, killer, meta) {
   // Phoenix — Run It Back: ölüm yerine işarete dön
   const rib = t.st.rib;
   if (rib && rib.until > now()) {
-    t.st.rib = null; t.hp = rib.hp; t.x = rib.x; t.y = rib.y; t.z = rib.z;
+    t.st.rib = null; t.hp = rib.hp; t.x = rib.x; t.y = rib.y; t.z = rib.z; t.free = true;
     emit(r, 'rib', { id: t.id, x: rib.x, y: rib.y, z: rib.z, hp: t.hp });
     r.dirty.add(t.id);
     return;
@@ -122,7 +125,7 @@ function onDeath(r, t, killer, meta) {
   if (k && k.team !== t.team) {
     k.k++; credit(k, ECON.KILL); k.ab.addKill(); sendAb(k);
     if (k.nde && k.nde.until > now()) {                      // Clove: Not Dead Yet -> kill ile dirilir
-      k.nde = null; k.hp = 100; r.dirty.add(k.id);
+      k.nde = null; k.hp = 100; k.free = true; r.dirty.add(k.id);
       emit(r, 'revive', { id: k.id, x: k.x, y: k.y, z: k.z, hp: 100 });
     }
     // ruh / yaşam küreleri (Reyna - Clove)
@@ -155,12 +158,12 @@ function tick(r) {
   const t = now();
   if (r.phase === 'buy') {
     r.t -= DT;
-    if (r.t <= 0) { r.phase = 'live'; r.t = ECON.LIVE_TIME; emit(r, 'tick', { phase: 'live', t: r.t, spike: r.spike }); }
+    if (r.t <= 0) { r.phase = 'live'; r.t = ECON.LIVE_TIME; emit(r, 'tick', { phase: 'live', t: rt(r), spike: r.spike }); }
   } else if (r.phase === 'live') {
     liveTick(r, t);
   }
   players(r).forEach(p => p.ab.tick(DT));
-  if (++r.n % 10 === 0 && r.phase !== 'roundEnd') emit(r, 'tick', { phase: r.phase, t: r.t, spike: r.spike });
+  if (++r.n % 10 === 0 && r.phase !== 'roundEnd') emit(r, 'tick', { phase: r.phase, t: rt(r), spike: r.spike });
   flush(r);
 }
 
@@ -224,7 +227,7 @@ function liveTick(r, t) {
     if (st.heal) { if (st.heal.until < t) st.heal = null; else heal(r, p, st.heal.rate * DT); }
     if (st.decay) { if (st.decay.until < t) st.decay = null; else damage(r, p, st.decay.rate * DT, r.players[st.decay.by], { nonLethal: true, w: 'ability' }); }
     if (st.rib && st.rib.until < t && p.hp > 0) {                 // süre bitti: işarete dön
-      const rb = st.rib; st.rib = null; p.x = rb.x; p.y = rb.y; p.z = rb.z;
+      const rb = st.rib; st.rib = null; p.x = rb.x; p.y = rb.y; p.z = rb.z; p.free = true;
       emit(r, 'rib', { id: p.id, x: rb.x, y: rb.y, z: rb.z, hp: p.hp });
     }
     if (p.nde && p.nde.until < t) { p.nde = null; emit(r, 'ndeEnd', { id: p.id }); checkElimination(r); }
@@ -251,7 +254,7 @@ function liveTick(r, t) {
     if (j.at > t) return true;
     const tg = r.players[j.target];
     if (tg && tg.hp <= 0 && !tg.nde) {
-      tg.hp = 100; tg.armor = 0; tg.survived = false; r.dirty.add(tg.id);
+      tg.hp = 100; tg.armor = 0; tg.survived = false; tg.x = j.x; tg.y = j.y; tg.z = j.z; tg.free = true; r.dirty.add(tg.id);
       emit(r, 'revive', { id: tg.id, x: j.x, y: j.y, z: j.z, hp: 100 });
     }
     return false;
@@ -387,8 +390,12 @@ function flightSweep(r) {
 /* ------------------- Soket olayları ------------------- */
 io.on('connection', s => {
   let r = null;
+  // Her olay işleyicisi try/catch içinde: bozuk bir paket süreci çökertmez
+  const on = (ev, fn) => s.on(ev, (...a) => { try { fn(...a); } catch (e) { console.error('[' + ev + '] hata:', e); } });
 
   const join = (code, name) => {
+    if (r) return s.emit('err', 'Zaten bir odadasın');
+    if (!/^\d{5}$/.test(String(code))) return s.emit('err', 'Oda kodu 5 haneli olmalı');
     const room = rooms[code];
     if (!room) return s.emit('err', 'Oda bulunamadı');
     if (room.started) return s.emit('err', 'Maç başlamış');
@@ -396,38 +403,39 @@ io.on('connection', s => {
     r = room;
     s.join(code);
     r.players[s.id] = {
-      id: s.id, name: String(name || 'Oyuncu').slice(0, 14), team: 'A', ready: false, agent: 'jett',
+      id: s.id, name: cleanName(name), team: 'A', ready: false, agent: 'jett',
       hp: 100, armor: 0, credits: ECON.START_CREDITS, primary: null, side: 'classic', k: 0, d: 0,
-      x: 0, y: 0, z: 0, yaw: 0, survived: false, nde: null, st: {}, last: {}, planting: false, defusing: false,
+      x: 0, y: 0, z: 0, yaw: 0, free: true, lastT: 0, survived: false, nde: null, st: {}, last: {}, planting: false, defusing: false,
       ab: new AbilityState('jett'), deathPos: null
     };
     s.emit('joined', { code, id: s.id });
     emit(r, 'lobby', list(r));
   };
 
-  s.on('create', n => {
+  on('create', n => {
+    if (r) return s.emit('err', 'Zaten bir odadasın');
     let c;
     do c = String(Math.floor(10000 + Math.random() * 90000)); while (rooms[c]);
     rooms[c] = {
-      code: c, players: {}, started: false, scores: { A: 0, B: 0 }, loss: { A: 0, B: 0 }, round: 0, phase: 'lobby', t: 0,
-      spike: newSpike(), zones: [], orbs: [], pending: [], flights: {}, dirty: new Set(), n: 0, roundRewardApplied: false
+      code: c, players: dict(), started: false, scores: { A: 0, B: 0 }, loss: { A: 0, B: 0 }, round: 0, phase: 'lobby', t: 0,
+      spike: newSpike(), zones: [], orbs: [], pending: [], flights: dict(), dirty: new Set(), n: 0, roundRewardApplied: false
     };
     join(c, n);
   });
-  s.on('join', (c, n) => join(String(c), n));
+  on('join', (c, n) => join(String(c), n));
 
-  s.on('team', t => {
+  on('team', t => {
     const p = r && r.players[s.id];
     if (p && !r.started && (t === 'A' || t === 'B')) {
       if (players(r).filter(q => q.team === t && q.id !== s.id).length >= 5) return s.emit('err', 'Takım dolu');
       p.team = t; p.ready = false; emit(r, 'lobby', list(r));
     }
   });
-  s.on('agent', a => {
+  on('agent', a => {
     const p = r && r.players[s.id];
     if (p && !r.started && AGENT_IDS.includes(a)) { p.agent = a; p.ab.setAgent(a); p.ready = false; emit(r, 'lobby', list(r)); }
   });
-  s.on('ready', () => {
+  on('ready', () => {
     const p = r && r.players[s.id];
     if (!p || r.started) return;
     p.ready = true; emit(r, 'lobby', list(r));
@@ -445,7 +453,7 @@ io.on('connection', s => {
   });
 
   // ---- Satın alma: istemci sadece ister, sunucu karar verir ----
-  s.on('buy', id => {
+  on('buy', id => {
     const p = r && r.players[s.id];
     if (!p || r.phase !== 'buy' || p.hp <= 0) return;
     const st = { credits: p.credits, primary: p.primary, side: p.side, armor: p.armor };
@@ -455,26 +463,36 @@ io.on('connection', s => {
     sendInv(p); s.emit('bought', { id });
   });
 
-  s.on('pos', d => {
+  on('pos', d => {
     const p = r && r.players[s.id];
     if (!p || !d || (p.hp <= 0 && !p.nde)) return;
-    p.x = num(d.x); p.y = num(d.y); p.z = num(d.z); p.yaw = num(d.yaw);
-    s.to(r.code).emit('pos', { id: s.id, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: num(d.pitch), w: d.w, st: d.st | 0 });
+    const t = now(), nx = num(d.x), ny = num(d.y), nz = num(d.z);
+    // Canlı raundda makul hızı aşan konum reddedilir (ışınlanma / hız hilesi); buy/roundEnd serbest
+    const dt = Math.min(2, Math.max(.05, t - (p.lastT || t)));
+    const moved = Math.hypot(nx - p.x, nz - p.z);
+    if (r.phase === 'live' && !p.free && moved > 45 * dt + 4) {
+      p.lastT = t;
+      return s.emit('posFix', { x: p.x, y: p.y, z: p.z });
+    }
+    p.x = nx; p.y = ny; p.z = nz; p.yaw = num(d.yaw); p.lastT = t;
+    if (r.phase !== 'live') p.free = true; else if (p.free && moved < 8) p.free = false;
+    s.to(r.code).emit('pos', { id: s.id, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: num(d.pitch), w: hasOwn(WEAPONS, d.w) ? d.w : null, st: d.st | 0 });
   });
 
-  s.on('shot', d => {
+  on('shot', d => {
     const p = r && r.players[s.id];
-    if (r && r.phase === 'live' && p && (p.hp > 0 || p.nde) && WEAPONS[d && d.w])
+    if (r && r.phase === 'live' && p && (p.hp > 0 || p.nde) && hasOwn(WEAPONS, d && d.w))
       s.to(r.code).emit('shot', { id: s.id, w: d.w, x: num(d.x), y: num(d.y), z: num(d.z), dx: num(d.dx), dy: num(d.dy), dz: num(d.dz) });
   });
 
   // Tek atışın tüm isabetleri tek pakette: { w, list:[{id, hits:[[part,dist],...]}] }
-  s.on('hits', d => {
+  on('hits', d => {
     const k = r && r.players[s.id];
     if (!r || r.phase !== 'live' || !k || !d || !Array.isArray(d.list)) return;
     if (k.hp <= 0 && !(k.nde && k.nde.until > now())) return;
-    const wid = String(d.w), wd = WEAPONS[wid];
-    if (!wd) return;
+    const wid = String(d.w);
+    if (!hasOwn(WEAPONS, wid)) return;
+    const wd = WEAPONS[wid];
     const t = now(), st = k.st;
     const owns = wid === 'knife' || k.side === wid || k.primary === wid || (wid === 'blade' && (st.blade || 0) > t);
     if (!owns) return;
@@ -489,18 +507,20 @@ io.on('connection', s => {
       if (!tg || tg.team === k.team || tg.hp <= 0 || !Array.isArray(e.hits)) return;
       if (wid === 'knife' && Math.hypot(tg.x - k.x, tg.z - k.z) > 4) return;
       let dmg = 0, head = false;
+      const dist = Math.hypot(tg.x - k.x, tg.y - k.y, tg.z - k.z);
       for (const h of e.hits) {
         if (budget-- <= 0) break;
+        if (!Array.isArray(h)) continue;
         const part = h[0] === 'head' ? 'head' : h[0] === 'leg' ? 'leg' : 'body';
         if (part === 'head') head = true;
-        dmg += ECON.partDamage(wid, part, Math.min(300, num(h[1])));
+        dmg += ECON.partDamage(wid, part, dist);          // mesafeyi istemci değil sunucu hesaplar
       }
       if (dmg > 0) damage(r, tg, dmg, k, { w: wid, head });
     });
   });
 
   // ---- Spike ----
-  s.on('plantStart', () => {
+  on('plantStart', () => {
     const p = r && r.players[s.id];
     if (!p || r.phase !== 'live' || p.team !== 'A' || p.hp <= 0 || r.spike.planted || r.plant) return;
     const site = ECON.siteAt(p.x, p.z);
@@ -508,34 +528,39 @@ io.on('connection', s => {
     p.planting = true; r.plant = { id: p.id, prog: 0, x: p.x, y: p.y, z: p.z, site };
     emit(r, 'plantStart', { id: p.id });
   });
-  s.on('plantCancel', () => {
+  on('plantCancel', () => {
     const p = r && r.players[s.id];
     if (p) p.planting = false;
   });
-  s.on('defuseStart', () => {
+  on('defuseStart', () => {
     const p = r && r.players[s.id];
     if (!p || r.phase !== 'live' || p.team !== 'B' || p.hp <= 0 || !r.spike.planted || r.defuse) return;
     if (Math.hypot(p.x - r.spike.x, p.z - r.spike.z) > 3.2) return;
     p.defusing = true; r.defuse = { id: p.id, prog: r.defCheck || 0 };
     emit(r, 'defuseStart', { id: p.id, p: r.defuse.prog / ECON.DEFUSE_TIME });
   });
-  s.on('defuseCancel', () => {
+  on('defuseCancel', () => {
     const p = r && r.players[s.id];
     if (p) p.defusing = false;
   });
 
   // ---- Yetenekler ----
-  s.on('ability', d => {
+  on('ability', d => {
     const p = r && r.players[s.id];
     if (p && d) castAbility(r, p, d);
   });
-  s.on('abilityDetonate', d => {
+  on('abilityDetonate', d => {
     const p = r && r.players[s.id];
-    if (!p || !d || !r.flights[d.id] || r.flights[d.id].ev.caster !== s.id) return;
-    resolveFlight(r, d.id, num(d.x), num(d.y), num(d.z), num(d.nx), num(d.ny, 1), num(d.nz));
+    if (!p || !d || typeof d.id !== 'string' || !r.flights[d.id] || r.flights[d.id].ev.caster !== s.id) return;
+    const ev = r.flights[d.id].ev;
+    let x = num(d.x, ev.ox), y = num(d.y, ev.oy), z = num(d.z, ev.oz);
+    const ddx = x - ev.ox, ddz = z - ev.oz, L = Math.hypot(ddx, ddz), MAXR = 80;     // fırlatma menzili sınırı
+    if (L > MAXR) { x = ev.ox + ddx * MAXR / L; z = ev.oz + ddz * MAXR / L; }
+    y = Math.max(0, Math.min(40, y));
+    resolveFlight(r, d.id, x, y, z, num(d.nx), num(d.ny, 1), num(d.nz));
   });
 
-  s.on('disconnect', () => {
+  on('disconnect', () => {
     if (!r) return;
     const room = r;
     delete room.players[s.id];
