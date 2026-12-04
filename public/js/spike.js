@@ -1,5 +1,5 @@
 const SPIKE = {
-  obj: null, planted: false, timer: 45, defuseProgress: 0, plantProgress: 0,
+  obj: null, planted: false, timer: ECON.SPIKE_TIME, defuseProgress: 0, plantProgress: 0,
   site: null, scene: null,
 
   init(scene) {
@@ -9,7 +9,7 @@ const SPIKE = {
   reset() {
     if (this.obj) { this.scene.remove(this.obj); this.obj = null; }
     this.planted = false;
-    this.timer = 45;
+    this.timer = ECON.SPIKE_TIME;
     this.defuseProgress = 0;
     this.plantProgress = 0;
     this.site = null;
@@ -32,10 +32,10 @@ const SPIKE = {
     this.scene.add(g);
     this.obj = g;
     this.planted = true;
-    this.timer = 45;
+    this.timer = ECON.SPIKE_TIME;
     this.site = site;
-    PA.audio.spikePlant();
-    PA.audio.spikeBeep();
+    PA.audio.plant();
+    PA.audio.beep();
   },
 
   update(dt) {
@@ -46,7 +46,7 @@ const SPIKE = {
       this.obj.children[1].intensity = blink;
       // Bip sesi (her saniyede bir)
       if (Math.floor(this.timer * 2) !== Math.floor((this.timer + dt) * 2)) {
-        PA.audio.spikeBeep();
+        PA.audio.beep(this.timer < 10 ? 1 : 0);
       }
     }
     return this.timer;
@@ -56,7 +56,7 @@ const SPIKE = {
     if (!this.planted) return false;
     this.defuseProgress += dt;
     if (this.defuseProgress >= 7) {
-      PA.audio.spikeDefused && PA.audio.spikeDefused();
+      PA.audio.defused();
       this.reset();
       return true;
     }
