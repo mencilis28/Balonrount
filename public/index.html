@@ -42,7 +42,7 @@
     <span id="sc">0 - 0</span>
     <span id="spikeHud" class="hide">◈ SPIKE</span>
   </div>
-  <div id="ch"><i></i><i></i><i></i><i></i></div>
+  <div id="ch"><i></i><i></i><i></i><i></i><b></b></div>
   <div id="hit"></div>
   <div id="msg"></div>
   <div id="bl">♥ <b id="hp">100</b> ◈ <b id="ar">0</b><br>₡ <b id="cr">800</b></div>
@@ -54,6 +54,65 @@
     <div class="ab" data-k="X"><span class="ab-key">X</span><span class="ab-name">—</span><span class="ab-cd"></span></div>
   </div>
   <div id="agentBadge"><b id="an">Jett</b></div>
+</div>
+
+<!-- ESC MENÜSÜ -->
+<div id="escMenu" class="hide">
+  <div class="esc-panel">
+    <h2>MENÜ (ESC)</h2>
+    <div id="escMain">
+      <button id="bResume">DEVAM ET</button>
+      <button id="bSettings" class="btn-alt">AYARLAR</button>
+      <button id="bExit" class="btn-danger">ÇIKIŞ</button>
+    </div>
+    <div id="escSettings" class="hide">
+      <h3>CROSSHAIR &amp; HASSASİYET</h3>
+
+      <div class="opt-row">
+        <span>Hassasiyet</span>
+        <b id="vSens">2.20</b>
+      </div>
+      <input id="rSens" type="range" min="0.2" max="5.0" step="0.05" value="2.20">
+
+      <div class="opt-row">
+        <span>Çizgi Uzunluğu</span>
+        <b id="vLen">8px</b>
+      </div>
+      <input id="rLen" type="range" min="2" max="24" step="1" value="8">
+
+      <div class="opt-row">
+        <span>Çizgi Kalınlığı</span>
+        <b id="vThick">2px</b>
+      </div>
+      <input id="rThick" type="range" min="1" max="6" step="1" value="2">
+
+      <div class="opt-row">
+        <span>Boşluk</span>
+        <b id="vGap">6px</b>
+      </div>
+      <input id="rGap" type="range" min="0" max="24" step="1" value="6">
+
+      <div class="opt-row">
+        <span>Renk</span>
+        <input id="cColor" type="color" value="#00ff00">
+      </div>
+
+      <label class="chk-row">
+        <input id="cDot" type="checkbox">
+        <span>Orta Nokta</span>
+      </label>
+
+      <label class="chk-row">
+        <input id="cDyn" type="checkbox" checked>
+        <span>Dinamik Sekme / Hareket Boşluğu</span>
+      </label>
+
+      <div class="row" style="margin-top:6px">
+        <button id="bResetSet" class="btn-alt">SIFIRLA</button>
+        <button id="bBackEsc">GERİ</button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <div id="scope" class="hide"></div>
