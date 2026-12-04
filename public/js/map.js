@@ -4,66 +4,134 @@
    Savunan spawn (kuzey, -z).  Rampalar, balkonlar, atlanabilir kasalar, spawn bariyerleri.
    Çarpışma: AABB kutular + rampa yüksekliği fonksiyonu + dinamik (yetenek) kutular.
    ===================================================================== */
+/* ------------------------------------------------------------------
+   HARİTA — Pearl benzeri yerleşim (2D çizimden 1 m'lik ızgaraya çevrildi)
+   Ölçek: 1 birim = 1 m. +x = doğu (saldıran spawn), -x = batı (savunan spawn),
+   -z = kuzey (A site), +z = güney (B site).
+   W: [x0, z0, x1, z1, yükseklik, malzeme, y0]
+   RAMPS: ax:'z' -> yükseklik z boyunca h0->h1 (x genişlik)
+          ax:'x' -> yükseklik x boyunca h0->h1 (z genişlik)
+   ------------------------------------------------------------------ */
 const MAP_LAYOUT = (() => {
-  const W = [];   // duvarlar/bloklar [x0,z0,x1,z1,h,mat,y0]
-  const B = (x0, z0, x1, z1, h, mat = 'crate', y0 = 0) => W.push([x0, z0, x1, z1, h, mat, y0]);
-  const wall = (x0, z0, x1, z1, h = 6) => B(x0, z0, x1, z1, h, 'wall');
-  const mirrorX = fn => { fn(1); fn(-1); };
-
-  // ---- Çevre duvarları + katı dolgular ----
-  wall(-52, -48, 52, -46, 9); wall(-52, 46, 52, 48, 9); wall(-52, -48, -50, 48, 9); wall(50, -48, 52, 48, 9);
-  mirrorX(s => {
-    const b = (x0, z0, x1, z1, h = 6) => s > 0 ? wall(x0, z0, x1, z1, h) : wall(-x1, z0, -x0, z1, h);
-    b(36, -4, 50, 46, 8);                 // doğu katı blok (saldıran tarafı)
-    b(36, -46, 50, -34, 8);               // doğu katı blok (savunan tarafı)
-    // Rota arası odaların duvarları (kapı boşlukları bırakılmış)
-    b(20, -4, 22, 10); b(20, 16, 22, 28);                     // B Main <-> Garage (kapı z 10..16)
-    b(6, -4, 8, 2); b(6, 8, 8, 28);                           // Garage <-> Mid (kapı z 2..8)
-    b(22, 28, 6 + 0, 30);                                     // ön duvar (garaj önü)
-    b(22, -36, 6, -34);                                       // savunan ön duvarı
-    // Site <-> Plaza bölme duvarları (A-Mid kapısı z -24..-16, küçük kapı z -8..-4)
-    b(22, -34, 24, -24); b(22, -16, 24, -8);
-  });
-
-  // ---- Platformlar ve siperler: [x0,z0,x1,z1,h,mat] ----
-  // Mid balkonu
-  B(-6, -24, 6, -16, 2.6, 'wall');
-  B(-6, -24, -5.4, -16, 1, 'wall', 2.6); B(5.4, -24, 6, -16, 1, 'wall', 2.6);
-  // Mid plaza siperleri
-  [[-16, -12, -12, -8, 1.2], [12, -12, 16, -8, 1.2], [-14, -26, -10, -22, 2], [10, -26, 14, -22, 2], [-10, -31, -7, -28, 1.2], [7, -31, 10, -28, 1.2], [-3, -10, 3, -8.5, 1.2]]
-    .forEach(a => B(...a));
-  // Saldıran / savunan spawn siperleri
-  [[-30, 36, -26, 40, 1.2], [26, 36, 30, 40, 1.2], [-4, 36, 4, 39, 2], [-20, 42, -16, 45, 1.2], [16, 42, 20, 45, 1.2],
-   [-30, -43, -26, -39, 1.2], [26, -43, 30, -39, 1.2]].forEach(a => B(...a));
-  // Mid koridoru ve odalar
-  [[-4, 12, -1, 15, 1.2], [1, 18, 4, 21, 2], [-3, 23, 0, 26, 1.2]].forEach(a => B(...a));
-  mirrorX(s => {
-    const c = (x0, z0, x1, z1, h) => s > 0 ? B(x0, z0, x1, z1, h) : B(-x1, z0, -x0, z1, h);
-    // Market / Garage
-    c(14, 0, 18, 4, 2); c(10, 10, 14, 14, 1.2); c(14, 18, 18, 22, 3); c(9, 22, 12, 25, 1.2);
-    // A/B Main koridoru
-    c(30, 4, 34, 8, 2); c(24, 12, 28, 16, 1.2); c(31, 18, 35, 22, 3); c(24, 22, 27, 25, 1.2); c(26, -2, 30, 1, 1.2);
-    // Site (B) siperleri
-    c(33, -30, 37, -26, 2); c(38, -14, 42, -10, 1.2); c(30, -14, 32, -8, 2.6); c(44, -12, 46, -8, 1.2); c(26, -20, 28, -17, 1.2);
-    c(26, -32, 29, -29, 3);
-    // Heaven balkonu (site üst platformu)
-    c(42, -34, 50, -26, 2.4); c(42, -34.0, 42.6, -26, 1, 2.4);
-  });
-
-  // ---- Rampalar: yükseklik (z ekseni boyunca z0 -> z1) ----
+  const W = [
+    [-32,-46,-4,-43,7,"wall",0],
+    [-8,-43,-4,-37,7,"wall",0],
+    [-32,-43,-29,-30,7,"wall",0],
+    [0,-46,3,-30,7,"wall",0],
+    [-41,-30,-29,-27,7,"wall",0],
+    [0,-30,24,-27,7,"wall",0],
+    [-8,-32,-4,-26,7,"wall",0],
+    [-25,-28,-15,-23,7,"wall",0],
+    [21,-27,24,-22,7,"wall",0],
+    [-8,-26,-7,-20,7,"wall",0],
+    [-41,-27,-38,-19,7,"wall",0],
+    [-34,-23,-29,-19,7,"wall",0],
+    [-8,-20,0,-19,7,"wall",0],
+    [21,-22,37,-19,7,"wall",0],
+    [-8,-19,-7,-17,7,"wall",0],
+    [-44,-19,-38,-16,7,"wall",0],
+    [-34,-19,-25,-16,7,"wall",0],
+    [0,-19,15,-16,7,"wall",0],
+    [-44,-16,-41,-14,7,"wall",0],
+    [-50,-14,-41,-12,7,"wall",0],
+    [-20,-17,-15,-12,7,"wall",0],
+    [-8,-13,-7,-12,7,"wall",0],
+    [0,-16,3,-12,7,"wall",0],
+    [12,-16,15,-12,7,"wall",0],
+    [-50,-12,-38,-11,7,"wall",0],
+    [-20,-12,-7,-11,7,"wall",0],
+    [0,-12,15,-9,7,"wall",0],
+    [-32,-11,-7,-8,7,"wall",0],
+    [-32,-8,-6,-6,7,"wall",0],
+    [19,-14,25,-6,7,"wall",0],
+    [23,-6,25,-2,7,"wall",0],
+    [-32,-6,-27,-1,7,"wall",0],
+    [8,-3,14,-1,7,"wall",0],
+    [34,-19,37,0,7,"wall",0],
+    [-50,-11,-48,2,7,"wall",0],
+    [8,-1,20,2,7,"wall",0],
+    [34,0,50,3,7,"wall",0],
+    [-50,2,-38,5,7,"wall",0],
+    [-34,3,-27,6,7,"wall",0],
+    [8,2,11,6,7,"wall",0],
+    [17,2,20,6,7,"wall",0],
+    [-16,3,-15,7,7,"wall",0],
+    [-8,6,-1,7,7,"wall",0],
+    [6,6,11,9,7,"wall",0],
+    [17,6,23,9,7,"wall",0],
+    [-16,7,-2,10,7,"wall",0],
+    [-16,10,-13,11,7,"wall",0],
+    [-5,10,-2,11,7,"wall",0],
+    [-30,6,-27,13,7,"wall",0],
+    [-16,11,-2,13,7,"wall",0],
+    [6,9,9,13,7,"wall",0],
+    [20,9,23,13,7,"wall",0],
+    [47,3,50,13,7,"wall",0],
+    [-34,6,-31,14,7,"wall",0],
+    [-30,13,-25,14,7,"wall",0],
+    [-18,13,-2,14,7,"wall",0],
+    [-7,14,-2,16,7,"wall",0],
+    [6,13,23,16,7,"wall",0],
+    [34,13,50,16,7,"wall",0],
+    [-34,14,-25,17,7,"wall",0],
+    [-18,14,-14,17,7,"wall",0],
+    [-7,16,0,20,7,"wall",0],
+    [34,16,37,20,7,"wall",0],
+    [-41,5,-38,22,7,"wall",0],
+    [12,20,37,23,7,"wall",0],
+    [-41,22,-33,25,7,"wall",0],
+    [-36,25,-33,26,7,"wall",0],
+    [-7,20,-2,26,7,"wall",0],
+    [-36,26,-31,29,7,"wall",0],
+    [-14,31,-2,32,7,"wall",0],
+    [12,23,15,32,7,"wall",0],
+    [-14,32,15,34,7,"wall",0],
+    [-5,34,15,35,7,"wall",0],
+    [-34,29,-31,39,7,"wall",0],
+    [-18,26,-17,39,7,"wall",0],
+    [-14,34,-11,39,7,"wall",0],
+    [-34,39,-30,42,7,"wall",0],
+    [-19,39,-11,42,7,"wall",0],
+    [-33,42,-30,46,7,"wall",0],
+    [-19,42,-16,46,7,"wall",0],
+    [-52,-48,52,-46,9,"wall",0],
+    [-52,46,52,48,9,"wall",0],
+    [-52,-48,-50,48,9,"wall",0],
+    [50,-48,52,48,9,"wall",0],
+    [-25,-43,-24.4,-38,6,"wall",0],
+    [-25,-32,-24.4,-28,6,"wall",0],
+    [-15.5,-43,-15,-37,6,"wall",0],
+    [-15.5,-31,-15,-28,6,"wall",0],
+    [-3,-1,3,4,1.8,"wall",0],
+    [5,-27,11,-23,2.0,"wall",0],
+    [8,27,12,31,1.8,"wall",0],
+    [-23,-34,-21,-32,1.2,"crate",0],
+    [-19,-40,-16.5,-37.5,2,"crate",0],
+    [-19,-31,-17,-29,1.2,"crate",0],
+    [-29,29,-27,31,1.2,"crate",0],
+    [-24,34,-21,37,2,"crate",0],
+    [-22,28,-20,30,1.2,"crate",0],
+    [26,10,28,12,1.2,"crate",0],
+    [30,15,32,17,2,"crate",0],
+    [-24,19,-21,21,1.2,"crate",0],
+    [-30,-24,-28,-22,1.2,"crate",0],
+    [-18,-4,-15,-2,1.2,"crate",0],
+    [2,25,4,27,1.2,"crate",0],
+    [-11,18,-9,20,1.2,"crate",0],
+    [-20,10,-18,12,1.2,"crate",0],
+    [12,-9,14,-7,1.2,"crate",0],
+  ];
   const RAMPS = [
-    { x0: -4, x1: 4, z0: -6, z1: -16, h0: 0, h1: 2.6 },       // Mid balkonu güney rampası
-    { x0: -4, x1: 4, z0: -32, z1: -24, h0: 0, h1: 2.6 },      // Mid balkonu kuzey rampası
-    { x0: -50, x1: -44, z0: -18, z1: -26, h0: 0, h1: 2.4 },   // A Heaven rampası
-    { x0: 44, x1: 50, z0: -18, z1: -26, h0: 0, h1: 2.4 }      // B Heaven rampası
+    {"x0":-7,"x1":-3,"z0":0,"z1":3,"h0":0,"h1":1.8,"ax":"x"},
+    {"x0":-2,"x1":2,"z0":-5.5,"z1":-1,"h0":0,"h1":1.8,"ax":"z"},
+    {"x0":17,"x1":11,"z0":-27,"z1":-23,"h0":0,"h1":2.0,"ax":"x"},
+    {"x0":8.5,"x1":11.5,"z0":21,"z1":27,"h0":0,"h1":1.8,"ax":"z"},
   ];
-
-  // ---- Spawn bariyer kapıları (buy phase) ----
-  const BARRIERS = [
-    [-36, 29, -22, 29], [-6, 29, 6, 29], [22, 29, 36, 29],
-    [-36, -35, -22, -35], [-6, -35, 6, -35], [22, -35, 36, -35]
-  ];
-  return { W, RAMPS, BARRIERS, bounds: { x0: -50, x1: 50, z0: -46, z1: 46 } };
+  // Spawn bariyerleri (buy phase): [x0, z0, x1, z1]
+  const BARRIERS = [[33.5,3,33.5,13],[-38,-11,-38,3]];
+  // Spawn noktaları: A = saldıran (doğuda, batıya bakar), B = savunan (batıda, doğuya bakar)
+  const SPAWNS = { A: [[36,5],[36,8],[36,11],[40,6.5],[40,9.5]], B: [[-41,-8],[-41,-4.5],[-41,-1],[-45,-6.5],[-45,-2.5]] };
+  return { W, RAMPS, BARRIERS, SPAWNS, bounds: { x0: -50, x1: 50, z0: -46, z1: 46 } };
 })();
 
 const MapGen = {
@@ -91,7 +159,8 @@ const MapGen = {
     // Site işaretleri (zemin üstü prosedürel çizimler)
     for (const k of ['A', 'B']) {
       const s = this.sites[k];
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(s.r * 2.2, s.r * 2.2), M.mark(k));
+      const sz = s.hw ? Math.min(s.hw, s.hd) * 2.2 : s.r * 2.2;
+      const m = new THREE.Mesh(new THREE.PlaneGeometry(sz, sz), M.mark(k));
       m.rotation.x = -Math.PI / 2; m.position.set(s.x, .03, s.z); m.renderOrder = 1; scene.add(m);
     }
 
@@ -123,11 +192,12 @@ const MapGen = {
       m.castShadow = m.receiveShadow = true; scene.add(m); this.meshes.push(m);
     }
 
-    // Spawn bariyerleri (buy phase boyunca)
-    for (const [x0, z, x1] of MAP_LAYOUT.BARRIERS) {
-      const w = x1 - x0, T2 = PA.textures().barrier.clone(); T2.needsUpdate = true; T2.repeat.set(w / 3, 1);
-      const bm = new THREE.Mesh(new THREE.BoxGeometry(w, 5, .3), new THREE.MeshBasicMaterial({ map: T2, transparent: true, opacity: .6, side: THREE.DoubleSide, depthWrite: false }));
-      bm.position.set((x0 + x1) / 2, 2.5, z); bm.visible = false; scene.add(bm); bm.updateMatrixWorld();
+    // Spawn bariyerleri (buy phase boyunca): [x0, z0, x1, z1] — yatay ya da dikey çizgi
+    for (const [x0, z0, x1, z1] of MAP_LAYOUT.BARRIERS) {
+      const w = Math.max(Math.abs(x1 - x0), .3), d = Math.max(Math.abs(z1 - z0), .3);
+      const T2 = PA.textures().barrier.clone(); T2.needsUpdate = true; T2.repeat.set(Math.max(w, d) / 3, 1);
+      const bm = new THREE.Mesh(new THREE.BoxGeometry(w, 5, d), new THREE.MeshBasicMaterial({ map: T2, transparent: true, opacity: .6, side: THREE.DoubleSide, depthWrite: false }));
+      bm.position.set((x0 + x1) / 2, 2.5, (z0 + z1) / 2); bm.visible = false; scene.add(bm); bm.updateMatrixWorld();
       this.barrierMeshes.push(bm); this.barrierBoxes.push(new THREE.Box3().setFromObject(bm));
     }
 
@@ -140,27 +210,33 @@ const MapGen = {
     scene.add(sun);
   },
 
+  // Rampa (kama) geometrisi. ax:'z' ise z boyunca, ax:'x' ise x boyunca yükselir.
   rampGeo(r, TILE) {
-    const x0 = r.x0, x1 = r.x1, z0 = r.z0, z1 = r.z1, a = r.h0, b = r.h1;
-    const P = [], U = [];
+    const ax = r.ax === 'x';
+    const u0 = ax ? r.x0 : r.z0, u1 = ax ? r.x1 : r.z1;          // eğim ekseni
+    const v0 = ax ? r.z0 : r.x0, v1 = ax ? r.z1 : r.x1;          // genişlik ekseni
+    const a = r.h0, b = r.h1;
+    const W3 = (u, v, y) => ax ? [u, y, v] : [v, y, u];
+    const ctr = W3((u0 + u1) / 2, (v0 + v1) / 2, (a + b) / 4);   // kama merkezi (yüz yönünü doğrulamak için)
+    const P = [];
     const tri = (p, q, s) => {
-      [p, q, s].forEach(v => {
-        P.push(v[0], v[1], v[2]);
-        // dünya uvs: baskın yüz eksenine göre
-        U.push(0, 0);
-      });
+      const e1 = [q[0] - p[0], q[1] - p[1], q[2] - p[2]], e2 = [s[0] - p[0], s[1] - p[1], s[2] - p[2]];
+      const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      const g = [(p[0] + q[0] + s[0]) / 3 - ctr[0], (p[1] + q[1] + s[1]) / 3 - ctr[1], (p[2] + q[2] + s[2]) / 3 - ctr[2]];
+      if (n[0] * g[0] + n[1] * g[1] + n[2] * g[2] < 0) { const t = q; q = s; s = t; }   // normal dışa baksın
+      [p, q, s].forEach(v => P.push(v[0], v[1], v[2]));
     };
     const V = {
-      a0: [x0, 0, z0], a1: [x1, 0, z0], b0: [x0, 0, z1], b1: [x1, 0, z1],      // taban
-      at0: [x0, a, z0], at1: [x1, a, z0], bt0: [x0, b, z1], bt1: [x1, b, z1]    // üst
+      a0: W3(u0, v0, 0), a1: W3(u0, v1, 0), b0: W3(u1, v0, 0), b1: W3(u1, v1, 0),      // taban
+      at0: W3(u0, v0, a), at1: W3(u0, v1, a), bt0: W3(u1, v0, b), bt1: W3(u1, v1, b)   // üst
     };
     const quad = (p, q, s, t) => { tri(p, q, s); tri(p, s, t); };
     quad(V.at0, V.bt0, V.bt1, V.at1);        // üst (eğim)
     quad(V.a0, V.a1, V.b1, V.b0);            // alt
-    quad(V.a0, V.at0, V.bt0, V.b0);          // sol yan
-    quad(V.a1, V.b1, V.bt1, V.at1);          // sağ yan
-    quad(V.a0, V.a1, V.at1, V.at0);          // z0 ucu
-    quad(V.b0, V.bt0, V.bt1, V.b1);          // z1 ucu
+    quad(V.a0, V.at0, V.bt0, V.b0);          // yan 1
+    quad(V.a1, V.b1, V.bt1, V.at1);          // yan 2
+    quad(V.a0, V.a1, V.at1, V.at0);          // u0 ucu
+    quad(V.b0, V.bt0, V.bt1, V.b1);          // u1 ucu
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
     g.computeVertexNormals();
@@ -176,9 +252,12 @@ const MapGen = {
   /* ---------- Çarpışma ---------- */
   rampH(x, z) {                                    // rampa üzerindeyse yüksekliği, değilse null
     for (const r of this.ramps) {
-      if (x >= r.x0 && x <= r.x1) {
-        const lo = Math.min(r.z0, r.z1), hi = Math.max(r.z0, r.z1);
-        if (z >= lo && z <= hi) return r.h0 + (z - r.z0) / (r.z1 - r.z0) * (r.h1 - r.h0);
+      if (r.ax === 'x') {                            // x boyunca yükselen rampa
+        if (z >= Math.min(r.z0, r.z1) && z <= Math.max(r.z0, r.z1) && x >= Math.min(r.x0, r.x1) && x <= Math.max(r.x0, r.x1))
+          return r.h0 + (x - r.x0) / (r.x1 - r.x0) * (r.h1 - r.h0);
+      } else {                                       // z boyunca yükselen rampa
+        if (x >= Math.min(r.x0, r.x1) && x <= Math.max(r.x0, r.x1) && z >= Math.min(r.z0, r.z1) && z <= Math.max(r.z0, r.z1))
+          return r.h0 + (z - r.z0) / (r.z1 - r.z0) * (r.h1 - r.h0);
       }
     }
     return null;
@@ -208,9 +287,10 @@ const MapGen = {
 
   setBarriers(on) { this.barrierMeshes.forEach(b => b.visible = on); this.active = on; },
   inSite(pos) { return ECON.siteAt(pos.x, pos.z); },
-  // Spawn noktası: A (saldıran) güneyde, B (savunan) kuzeyde
+  // Spawn noktası: A (saldıran) doğuda ve batıya bakar, B (savunan) batıda ve doğuya bakar
   spawn(team, idx) {
-    const i = Math.max(0, idx | 0) % 5;
-    return team === 'A' ? { x: -8 + i * 4, z: 42, yaw: 0 } : { x: -8 + i * 4, z: -41, yaw: Math.PI };
+    const list = MAP_LAYOUT.SPAWNS[team === 'A' ? 'A' : 'B'];
+    const p = list[Math.max(0, idx | 0) % list.length];
+    return { x: p[0], z: p[1], yaw: team === 'A' ? Math.PI / 2 : -Math.PI / 2 };
   }
 };
