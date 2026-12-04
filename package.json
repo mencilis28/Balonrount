@@ -1,1 +1,17 @@
-{"name":"valo3d","version":"1.0.0","main":"server.js","scripts":{"start":"node server.js"},"dependencies":{"express":"^4.19.2","socket.io":"^4.7.5"}}
+{
+  "name": "valo3d",
+  "version": "1.0.0",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "express": "^4.19.2",
+    "socket.io": "^4.7.5"
+  },
+  "description": "VALO3D: tarayıcıda çalışan çok oyunculu 3B taktiksel nişancı (Three.js + Socket.IO)",
+  "engines": {
+    "node": ">=18"
+  },
+  "private": true
+}
