@@ -8,6 +8,8 @@
   else Object.assign(root, m);
 })(typeof self !== 'undefined' ? self : globalThis, function () {
 
+  const has = (o, k) => typeof k === 'string' && Object.prototype.hasOwnProperty.call(o, k);
+
   const mk = (n, price, cat, cls, o) => Object.assign({
     n, price, cat, cls, pellets: 1, auto: false, spd: 1, spread: .008, rec: .015, recH: .008,
     reload: 2, silenced: false, scope: false, zoom: 0, falloff: null, hd: 0
@@ -63,8 +65,8 @@
     lossReward(streak) { return this.LOSS + this.LOSS_BONUS * Math.min(Math.max(streak - 1, 0), 2); },
 
     item(id) {
-      if (SHIELDS[id]) return { type: 'shield', price: SHIELDS[id].price, v: SHIELDS[id].v };
-      const w = WEAPONS[id];
+      if (has(SHIELDS, id)) return { type: 'shield', price: SHIELDS[id].price, v: SHIELDS[id].v };
+      const w = has(WEAPONS, id) ? WEAPONS[id] : null;
       if (w && w.cat && w.price > 0) return { type: 'weapon', price: w.price, side: w.cat === 'Tabancalar' };
       return null;
     },
@@ -89,7 +91,7 @@
     },
     // Tek yerden hasar: kafa/gövde/bacak + menzil düşüşü
     partDamage(wid, part, dist) {
-      const w = WEAPONS[wid]; if (!w) return 0;
+      const w = has(WEAPONS, wid) ? WEAPONS[wid] : null; if (!w) return 0;
       let d = part === 'head' ? (w.hd || w.dmg * 3) : part === 'leg' ? Math.round(w.dmg * .85) : w.dmg;
       const f = w.falloff;
       if (f && dist > f.start) d *= Math.max(f.min, 1 - (dist - f.start) / (f.end - f.start) * (1 - f.min));
@@ -97,5 +99,5 @@
     }
   };
 
-  return { WEAPONS, SHIELDS, ECON };
+  return { WEAPONS, SHIELDS, ECON, hasOwn: has };
 });
