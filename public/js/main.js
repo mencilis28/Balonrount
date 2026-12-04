@@ -106,7 +106,7 @@ function removeRemote(id) {
 
 // Bot hedefleri (pratik modu)
 function makeBots() {
-  const positions = [[-8, -8, 0], [8, -12, 1], [0, -18, 0], [-20, 8, 1], [15, 6, 0]];
+  const positions = [[-8, -8, 0], [8, -12, 1], [10, -18, 0], [-14, 6, 1], [15, 6, 0]];
   positions.forEach(([x, z, m], i) => {
     const g = PA.buildAgent('bot', 'bot');
     g.userData.hitboxes = [];
@@ -617,9 +617,9 @@ function start() {
 
 function spawn() {
   reloading = 0;
-  const i = P.idx || 0;
-  P.pos.set(-6 + i * 3, 0, myTeam === 'A' ? 22 : -22);
-  P.yaw = myTeam === 'A' ? 0 : Math.PI;
+  const sp = MapGen.spawn(myTeam, P.idx || 0);          // haritanın kendi güvenli spawn noktaları
+  P.pos.set(sp.x, 0, sp.z);
+  P.yaw = sp.yaw;
   P.pitch = 0;
   P.vel.set(0, 0, 0);
 }
