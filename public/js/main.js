@@ -1,6 +1,8 @@
 (() => {
 const $ = id => document.getElementById(id);
 const show = (id, v = true) => $(id).classList.toggle('hide', !v);
+const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const animSt = st => ({ speed: st === 'walk' ? 4.5 : 0, dead: st === 'dead' });   // PA.animateAgent durum nesnesi bekler
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true });
 renderer.shadowMap.enabled = true;
@@ -31,8 +33,8 @@ const P = {
   vel: new THREE.Vector3(),
   yaw: 0, pitch: 0, hp: 100, alive: true, ground: true,
   credits: 800, primary: null, side: 'classic', cur: 'side', ammo: {},
-  k: 0, d: 0, scoped: false, shield: 0, idx: 0,
-  agent: 'jett', ultCharge: 0, cooldowns: { Q: 0, E: 0, C: 0, X: 0 }
+  k: 0, d: 0, scoped: false, armor: 0, idx: 0, nde: false, speedT: 0, speedMult: 1, dash: null, bladeT: 0,
+  agent: 'jett', ultCharge: 0
 };
 
 const keys = {};
@@ -51,7 +53,7 @@ function give(id) {
 
 let vm = null;
 function equip(id) {
-  const slot = WEAPONS[id].melee ? 'knife' : (id === P.side ? 'side' : 'primary');
+  const slot = id === 'blade' ? 'blade' : WEAPONS[id].melee ? 'knife' : (id === P.side ? 'side' : 'primary');
   P.cur = slot;
   if (vm) cam.remove(vm);
   vm = PA.buildWeaponModel(id);
@@ -61,7 +63,7 @@ function equip(id) {
   reloading = 0;
   scope(false);
 }
-const curId = () => P.cur === 'knife' ? 'knife' : (P.cur === 'side' ? P.side : P.primary);
+const curId = () => P.cur === 'blade' ? 'blade' : P.cur === 'knife' ? 'knife' : (P.cur === 'side' ? P.side : P.primary);
 
 function scope(on) {
   const w = WEAPONS[P.wid];
@@ -75,12 +77,12 @@ function scope(on) {
 // Uzak oyuncu modeli
 function addRemote(p) {
   const color = p.team === 'A' ? 0xff4655 : 0x33aaff;
-  const g = PA.buildAgent(color, p.team);
+  const g = PA.buildAgent(p.agent || 'jett', p.team);
   g.userData.hitboxes = [];
   g.traverse(o => {
     if (o.isMesh) {
-      const py = o.position.y;
-      o.userData.mult = py > 1.5 ? 3 : py < 1.0 ? .8 : 1;
+      o.userData.mult = o.userData.part === 'head' ? 3 : o.userData.part === 'leg' ? .8 : 1;
+      o.userData.root = g;
       o.userData.owner = p.id;
       g.userData.hitboxes.push(o);
       targets.push(o);
@@ -106,12 +108,12 @@ function removeRemote(id) {
 function makeBots() {
   const positions = [[-8, -8, 0], [8, -12, 1], [0, -18, 0], [-20, 8, 1], [15, 6, 0]];
   positions.forEach(([x, z, m], i) => {
-    const g = PA.buildAgent(0xcc3344, 'bot');
+    const g = PA.buildAgent('bot', 'bot');
     g.userData.hitboxes = [];
     g.traverse(o => {
       if (o.isMesh) {
-        const py = o.position.y;
-        o.userData.mult = py > 1.5 ? 3 : py < 1.0 ? .8 : 1;
+        o.userData.mult = o.userData.part === 'head' ? 3 : o.userData.part === 'leg' ? .8 : 1;
+      o.userData.root = g;
         o.userData.owner = { bot: true, ref: null };
         g.userData.hitboxes.push(o);
         targets.push(o);
@@ -125,7 +127,7 @@ function makeBots() {
   });
 }
 
-function updBots(t) {
+function updBots(t, dt) {
   bots.forEach(b => {
     if (b.dead && performance.now() > b.dead) {
       b.dead = 0; b.hp = 100;
@@ -136,7 +138,7 @@ function updBots(t) {
     const dx = b.moves ? Math.sin(t + b.ph) * 4 : 0;
     b.g.position.set(b.x + dx, b.g.position.y, b.z);
     const dist = Math.hypot(b.g.position.x - P.pos.x, b.g.position.z - P.pos.z);
-    PA.animateAgent(b.g, 1 / 60, b.dead ? 'dead' : (dist < 3 ? 'idle' : 'walk'));
+    PA.animateAgent(b.g, dt, animSt(b.dead ? 'dead' : (b.moves && dist > 3 ? 'walk' : 'idle')));
   });
 }
 
@@ -166,17 +168,7 @@ function tracer(a, b) {
 }
 
 // Çarpışma
-const hits = (p) => {
-  const mn = [p.x - .35, p.y, p.z - .35];
-  const mx = [p.x + .35, p.y + 1.8, p.z + .35];
-  const L = MapGen.active ? MapGen.boxes.concat(MapGen.barrierBoxes) : MapGen.boxes;
-  for (const b of L) {
-    if (mx[0] > b.min.x && mn[0] < b.max.x &&
-        mx[1] > b.min.y && mn[1] < b.max.y &&
-        mx[2] > b.min.z && mn[2] < b.max.z) return b;
-  }
-  return null;
-};
+const hits = p => MapGen.hits(p);        // zemin kutuları + dinamik duvarlar + spawn bariyerleri
 
 function moveAxis(ax, d) {
   P.pos[ax] += d;
@@ -195,12 +187,12 @@ function physics(dt) {
   let s = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
   const w = WEAPONS[P.wid];
   const buyLock = (mode === 'on' && phase === 'buy');
-  const sp = 6 * w.spd * (keys.ShiftLeft ? .45 : 1) * (buyOpen || !P.alive || buyLock ? 0 : 1);
+  const sp = 6 * w.spd * (keys.ShiftLeft ? .45 : 1) * (P.speedT > 0 ? P.speedMult : 1) * (buyOpen || !(P.alive || P.nde) || buyLock ? 0 : 1);
   const l = Math.hypot(f, s) || 1;
   f /= l; s /= l;
   const dx = (-Math.sin(P.yaw) * f + Math.cos(P.yaw) * s) * sp * dt;
   const dz = (-Math.cos(P.yaw) * f - Math.sin(P.yaw) * s) * sp * dt;
-  if (locked && P.alive) { moveAxis('x', dx); moveAxis('z', dz); }
+  if (locked && (P.alive || P.nde)) { moveAxis('x', dx); moveAxis('z', dz); }
   P.moving = (f || s) && locked && P.alive;
 
   if (keys.Space && P.ground && locked && P.alive) { P.vel.y = 7; P.ground = false; }
@@ -224,18 +216,12 @@ function physics(dt) {
     if (stepT <= 0) { PA.audio.step(); stepT = .4; }
   }
 
-  // Jett dash / Phoenix geri dönüş / Reyna ghost
-  if (P.dashTimer > 0) { P.dashTimer -= dt; }
-  if (P.ghostTimer > 0) { P.ghostTimer -= dt; }
-  if (P.empressTimer > 0) { P.empressTimer -= dt; }
-  if (P.returnTimer > 0) {
-    P.returnTimer -= dt;
-    if (P.returnTimer <= 0 && P.returnPos) { P.pos.copy(P.returnPos); P.returnPos = null; }
+  // Jett Tailwind atılması, hız çarpanı süresi
+  if (P.dash && P.dash.t > 0) {
+    P.dash.t -= dt;
+    if (locked && P.alive) { moveAxis('x', P.dash.vx * dt); moveAxis('z', P.dash.vz * dt); }
   }
-  if (P.healTimer > 0) {
-    P.healTimer -= dt;
-    P.hp = Math.min(100 + P.shield, P.hp + 20 * dt);
-  }
+  if (P.speedT > 0) P.speedT -= dt;
 
   cam.position.set(P.pos.x, P.pos.y + 1.6, P.pos.z);
   cam.rotation.set(P.pitch, P.yaw, 0);
@@ -243,6 +229,7 @@ function physics(dt) {
 
 // Ateş
 const ray = new THREE.Raycaster();
+const tmpV = new THREE.Vector3();
 
 function spreadNow() {
   const w = WEAPONS[P.wid];
@@ -257,49 +244,55 @@ function spreadNow() {
 function fire() {
   const id = curId(), w = WEAPONS[id], now = performance.now() / 1000;
   if (!P.alive || reloading || now - lastShot < w.rate || buyOpen) return;
-  if (mode === 'on' && phase === 'buy') return;
+  if (mode === 'on' && phase !== 'live') return;
   const a = w.melee ? null : ammoFor(id);
   if (a && a.mag <= 0) { PA.audio.click(); lastShot = now; return; }
   lastShot = now;
   if (a) a.mag--;
   PA.audio.shot(id);
   kick = w.melee ? .15 : .06 + w.rec * 2;
-  vm.userData.mf.visible = true;
-  vm.userData.lt.intensity = 2;
-  setTimeout(() => { vm.userData.mf.visible = false; vm.userData.lt.intensity = 0; }, 50);
+  const mf = vm.userData.mf;
+  if (mf) { mf.visible = true; setTimeout(() => { mf.visible = false; }, 50); }
 
+  if (mode === 'on') {
+    cam.getWorldDirection(tmpV);
+    Net.emit('shot', { w: id, x: cam.position.x, y: cam.position.y, z: cam.position.z, dx: tmpV.x, dy: tmpV.y, dz: tmpV.z });
+  }
+  const perTarget = Object.create(null);          // oyuncu -> [[bölge, mesafe], ...]  (tek atışın tüm isabetleri tek pakette)
   const sp = spreadNow();
   for (let i = 0; i < (w.pellets || 1); i++) {
     ray.setFromCamera({ x: (Math.random() - .5) * sp * 2, y: (Math.random() - .5) * sp * 2 }, cam);
     ray.far = w.melee ? 2.2 : 200;
-    const th = ray.intersectObjects(targets.filter(o => o.parent && o.parent.visible), false)[0];
+    const th = ray.intersectObjects(targets.filter(o => o.userData.root && o.userData.root.visible), false)[0];
     const wh = ray.intersectObjects(MapGen.meshes, false)[0];
 
     if (th && (!wh || th.distance < wh.distance)) {
       const mult = th.object.userData.mult;
       const owner = th.object.userData.owner;
-      let dmg = w.dmg * mult;
-      if (w.falloff && th.distance > w.falloff) {
-        dmg *= Math.max(.3, 1 - (th.distance - w.falloff) / 30);
-      }
+      const part = mult === 3 ? 'head' : mult === 1 ? 'body' : 'leg';
       if (mult === 3) PA.audio.head(); else PA.audio.hit();
       $('hit').style.opacity = 1;
       setTimeout(() => $('hit').style.opacity = 0, 80);
 
       if (owner.ref) {
-        // Bot
-        owner.ref.hp -= dmg;
-        if (owner.ref.hp <= 0 && !owner.ref.dead) {
-          owner.ref.dead = performance.now() + 3000;
-          feed('Hedef indirildi!');
+        // Bot (pratik): hasar ve menzil düşüşü ortak ECON.partDamage'dan
+        if (!owner.ref.dead) {
+          owner.ref.hp -= ECON.partDamage(id, part, th.distance);
+          if (owner.ref.hp <= 0) {
+            owner.ref.dead = performance.now() + 3000;
+            feed('Hedef indirildi!');
+          }
         }
       } else if (remotes[owner] && remotes[owner].team !== myTeam && remotes[owner].alive) {
-        // Online rakip
-        Net.emit('hit', { id: owner, w: id, part: mult === 3 ? 'head' : mult === 1 ? 'body' : 'leg' });
+        (perTarget[owner] = perTarget[owner] || []).push([part, th.distance]);
       }
     } else if (wh) {
       decal(wh);
     }
+  }
+  if (mode === 'on') {
+    const list = Object.keys(perTarget).map(k => ({ id: k, hits: perTarget[k] }));
+    if (list.length) Net.emit('hits', { w: id, list });
   }
 
   if (w.rec) {
@@ -338,51 +331,167 @@ function reload() {
   if (w.melee || reloading) return;
   const a = ammoFor(id);
   if (a.mag >= w.mag || a.res <= 0) return;
-  PA.audio.reload();
-  reloading = 1.4;
+  PA.audio.reload(w.cls);
+  reloading = w.reload;                              // silahın kendi yenileme süresi
   setTimeout(() => {
     if (!reloading) return;
     const n = Math.min(w.mag - a.mag, a.res);
     a.mag += n; a.res -= n;
     reloading = 0;
-  }, 1400);
+  }, w.reload * 1000);
 }
 
-// Yetenek kullanımı
+// ================= Yetenekler =================
+// Sunucu otoriter: istemci sadece istek yollar (slot, köken, yön, hedef) ve gelen olayları çizer.
+const abSnap = { t0: 0, d: null };                 // sunucudan gelen son 'ab' özeti (yük / bekleme / ulti puanı)
+let castId = 0;
+const projs = Object.create(null), zonesFx = [], orbsFx = Object.create(null);
+const ZCOL = { smoke: 0xcfd8dc, fire: 0xff6a00, firewall: 0xff5a00, slow: 0x66ccff, ruse: 0xff6fb5, meddle: 0xb066ff, barrier: 0x3ddca0 };
+const fxMat = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthWrite: false, side: THREE.DoubleSide });
+const disposeObj = m => { scene.remove(m); if (m.geometry) m.geometry.dispose(); if (m.material) m.material.dispose(); };
+const abLeft = k => { const d = abSnap.d; return d && d[k] ? Math.max(0, d[k].cd - (performance.now() - abSnap.t0) / 1000) : 0; };
+
 function useAbility(slot) {
-  if (!playing || !P.alive || buyOpen) return;
-  const agent = AGENTS[P.agent];
-  if (!agent) return;
-  const ab = agent[slot];
-  if (!ab) return;
-  if (ab.ult) {
-    if (P.ultCharge < agent.ultCost) return;
-    P.ultCharge = 0;
-  } else {
-    if (P.cooldowns[slot] > 0) return;
-    P.cooldowns[slot] = ab.cd;
+  if (!playing || buyOpen) return;
+  if (mode !== 'on') { feed('Yetenekler yalnızca çevrimiçi modda'); return; }
+  if (phase !== 'live') return;
+  const def = AGENTS[P.agent] && AGENTS[P.agent].abilities[slot];
+  if (!def) return;
+  if (!P.alive && !(P.agent === 'clove' && slot === 'E')) return;     // Clove ölüyken de Ruse kullanabilir
+  cam.getWorldDirection(tmpV);
+  const d = { slot, cid: ++castId, ox: P.pos.x, oy: def.kind === 'proj' ? P.pos.y + 1.6 : P.pos.y, oz: P.pos.z, dx: tmpV.x, dy: tmpV.y, dz: tmpV.z };
+  if (def.kind === 'place') {                                          // Clove Ruse: nişan noktası
+    ray.setFromCamera({ x: 0, y: 0 }, cam); ray.far = def.range;
+    const h = ray.intersectObjects(MapGen.meshes, false)[0];
+    const pt = h ? h.point : cam.position.clone().addScaledVector(tmpV, def.range);
+    d.tx = pt.x; d.ty = Math.max(0, pt.y); d.tz = pt.z;
   }
-  ab.use(P, scene, cam);
-  if (mode === 'on') {
-    Net.emit('ability', {
-      agent: P.agent, slot, x: P.pos.x, y: P.pos.y, z: P.pos.z, yaw: P.yaw
-    });
+  if (slot === 'E' && P.agent === 'sage') {                            // Sage Healing Orb: nişan alınan takım arkadaşı
+    ray.setFromCamera({ x: 0, y: 0 }, cam); ray.far = 35;
+    const h = ray.intersectObjects(targets.filter(o => o.userData.root && o.userData.root.visible), false)[0];
+    const o = h && remotes[h.object.userData.owner];
+    if (o && o.team === myTeam) d.target = h.object.userData.owner;
   }
-  updateAbilityHUD();
+  Net.emit('ability', d);
 }
 
+function applySelf(ev, def) {                                          // atan oyuncunun kendi hareket etkileri
+  if (ev.aid === 'jett_Q') { P.vel.y = def.power; P.ground = false; }
+  else if (ev.aid === 'jett_E') {
+    const l = Math.hypot(ev.dx, ev.dz) || 1;
+    P.dash = { t: def.dash.dur, vx: ev.dx / l * def.dash.speed, vz: ev.dz / l * def.dash.speed };
+  } else if (ev.aid === 'jett_X') {
+    P.bladeT = ev.dur; P.ammo.blade = { mag: WEAPONS.blade.mag, res: 0 }; equip('blade');
+  }
+}
+
+function onAbility(ev) {
+  const def = AGENTS[ev.agent].abilities[ev.slot];
+  const mine = ev.caster === myId;
+  PA.audio.ability(ev.aid, mine ? 1 : Math.max(.1, 1 - Math.hypot(ev.ox - P.pos.x, ev.oz - P.pos.z) / 45));
+  if (mine) applySelf(ev, def);
+  if (ev.kind === 'proj') {
+    const pr = def.proj;
+    const m = new THREE.Mesh(new THREE.SphereGeometry(.12, 8, 6), new THREE.MeshBasicMaterial({ color: AGENTS[ev.agent].color }));
+    m.position.set(ev.ox, ev.oy, ev.oz); scene.add(m);
+    projs[ev.id] = { m, pr, mine, age: 0, sent: false, vx: ev.dx * pr.speed, vy: ev.dy * pr.speed, vz: ev.dz * pr.speed };
+  } else if (ev.kind === 'wall') {
+    const g = ev.geo, z = def.zone;
+    let m;
+    if (z.type === 'firewall') {
+      const dx = g.x1 - g.x0, dz = g.z1 - g.z0;
+      m = new THREE.Mesh(new THREE.BoxGeometry(g.w, g.h, Math.hypot(dx, dz)), fxMat(ZCOL.firewall, .55));
+      m.position.set((g.x0 + g.x1) / 2, g.y + g.h / 2, (g.z0 + g.z1) / 2);
+      m.rotation.y = Math.atan2(dx, dz);
+      scene.add(m); zonesFx.push({ m, left: z.dur });
+    } else {                                                           // Sage Barrier: görünür + çarpışmalı + mermi engeli
+      m = new THREE.Mesh(new THREE.BoxGeometry(g.x1 - g.x0, g.h, g.z1 - g.z0), fxMat(ZCOL.barrier, .5));
+      m.position.set((g.x0 + g.x1) / 2, g.y + g.h / 2, (g.z0 + g.z1) / 2);
+      scene.add(m); m.updateMatrixWorld();
+      const box = new THREE.Box3().setFromObject(m);
+      MapGen.addDyn(ev.id, box, m); zonesFx.push({ m, left: z.dur, dyn: ev.id });
+      MapGen.pushOut(P.pos, box);
+    }
+  }
+}
+
+function onResolve(rs) {
+  const pj = projs[rs.id];
+  if (pj) { disposeObj(pj.m); delete projs[rs.id]; }
+  if (rs.type === 'flash' || rs.type === 'leer') {                     // ekran körlüğü: sadece bakıyorsan ve düşmansan
+    if (rs.team === myTeam && rs.caster !== myId) return;
+    const to = new THREE.Vector3(rs.x, rs.y, rs.z).sub(cam.position), dist = to.length();
+    cam.getWorldDirection(tmpV);
+    if (dist > rs.r || tmpV.dot(to.normalize()) < .35) return;
+    const el = $('abFlash'); el.style.transition = 'none'; el.style.background = rs.type === 'flash' ? '#fff' : '#1a0d2e'; el.style.opacity = .95;
+    setTimeout(() => { el.style.transition = 'opacity ' + (rs.dur || .5) + 's'; el.style.opacity = 0; }, 40);
+    return;
+  }
+  const col = ZCOL[rs.type] || 0xffffff, r = rs.r || 3;
+  const geo = rs.type === 'fire' ? new THREE.CylinderGeometry(r, r, .3, 24) : new THREE.SphereGeometry(r, 18, 12);
+  const m = new THREE.Mesh(geo, fxMat(col, rs.type === 'smoke' ? .85 : .28));
+  m.position.set(rs.x, rs.y + (rs.type === 'fire' ? .15 : rs.type === 'smoke' ? r * .6 : r * .4), rs.z);
+  scene.add(m); zonesFx.push({ m, left: rs.dur || 3 });
+}
+
+function updProjs(dt) {
+  for (const id of Object.keys(projs)) {
+    const p = projs[id], pos = p.m.position;
+    p.age += dt;
+    if (p.vx !== 0 || p.vy !== 0 || p.vz !== 0) {
+      const prev = pos.clone();
+      p.vy -= p.pr.grav * dt;
+      pos.x += p.vx * dt; pos.y += p.vy * dt; pos.z += p.vz * dt;
+      let hit = p.age >= p.pr.fuse;
+      if (pos.y <= .12) { pos.y = .12; hit = true; }
+      else if (MapGen.boxes.some(b => b.containsPoint(pos)) || MapGen.dyn.some(d => d.box.containsPoint(pos))) { pos.copy(prev); hit = true; }
+      if (hit) {
+        p.vx = p.vy = p.vz = 0;
+        if (p.mine && !p.sent) { p.sent = true; Net.emit('abilityDetonate', { id, x: pos.x, y: pos.y, z: pos.z, nx: 0, ny: 1, nz: 0 }); }
+      }
+    }
+    if (p.age > p.pr.fuse + p.pr.delay + 4) { disposeObj(p.m); delete projs[id]; }   // çözüm olayı gelmediyse temizle
+  }
+}
+
+function updAbFx(dt) {
+  for (let i = zonesFx.length - 1; i >= 0; i--) {
+    const z = zonesFx[i];
+    if ((z.left -= dt) > 0) continue;
+    if (z.dyn) MapGen.removeDyn(z.dyn);
+    disposeObj(z.m); zonesFx.splice(i, 1);
+  }
+  for (const id of Object.keys(orbsFx)) { if ((orbsFx[id].left -= dt) <= 0) removeOrb(id); }
+}
+function removeOrb(id) { const o = orbsFx[id]; if (o) { disposeObj(o.m); delete orbsFx[id]; } }
+function clearAbilityFx() {
+  Object.keys(projs).forEach(id => { disposeObj(projs[id].m); delete projs[id]; });
+  zonesFx.splice(0).forEach(z => { if (z.dyn) MapGen.removeDyn(z.dyn); disposeObj(z.m); });
+  Object.keys(orbsFx).forEach(removeOrb);
+}
+
+const setTxt = (el, t) => { if (el.textContent !== t) el.textContent = t; };
 function updateAbilityHUD() {
   const agent = AGENTS[P.agent];
   if (!agent) return;
+  const sn = abSnap.d;
   ['Q', 'E', 'C', 'X'].forEach(slot => {
     const el = document.querySelector(`.ab[data-k="${slot}"]`);
     if (!el) return;
-    const ab = agent[slot];
-    el.querySelector('.ab-name').textContent = ab.name;
-    el.classList.toggle('on-cd', !ab.ult && P.cooldowns[slot] > 0);
-    el.querySelector('.ab-cd').textContent = !ab.ult && P.cooldowns[slot] > 0 ? Math.ceil(P.cooldowns[slot]) : '';
+    const def = agent.abilities[slot];
+    let name = def.name, cd = '', busy = false;
+    if (slot === 'X') { if (sn) { cd = sn.pts + '/' + sn.cost; busy = sn.pts < sn.cost; } }
+    else if (sn && sn[slot]) {
+      const c = sn[slot].c, left = abLeft(slot);
+      if (c != null) name += ' ×' + c;
+      busy = left > 0 || (c != null && c <= 0);
+      cd = left > 0 ? String(Math.ceil(left)) : '';
+    }
+    setTxt(el.querySelector('.ab-name'), name);
+    setTxt(el.querySelector('.ab-cd'), cd);
+    el.classList.toggle('on-cd', busy);
   });
-  $('an').textContent = agent.name;
+  setTxt($('an'), agent.name);
 }
 
 // Satın alma
@@ -404,12 +513,8 @@ function buildBuy() {
       b.dataset.k = k;
       b.textContent = `${n} — ${p}₡`;
       b.onclick = () => {
-        if (mode === 'off' || P.credits >= p) {
-          if (mode === 'on') P.credits -= p;
-          give(k);
-          PA.audio.buy();
-          refreshBuy();
-        }
+        if (mode === 'on') { Net.emit('buy', k); return; }         // sunucu karar verir; sonuç 'inv' ile gelir
+        give(k); PA.audio.buy();
       };
       d.appendChild(b);
     });
@@ -424,16 +529,11 @@ function buildBuy() {
     const s = SHIELDS[k];
     const b = document.createElement('button');
     b.dataset.p = s.price;
+    b.dataset.k = k;
     b.textContent = `${s.n} — ${s.price}₡`;
     b.onclick = () => {
-      if (mode === 'off' || P.credits >= s.price) {
-        if (mode === 'on') P.credits -= s.price;
-        P.shield = s.v;
-        P.hp = 100 + s.v;
-        Net.emit('shield', s.v);
-        PA.audio.buy();
-        refreshBuy();
-      }
+      if (mode === 'on') { Net.emit('buy', k); return; }
+      P.armor = s.v; PA.audio.buy();
     };
     sd.appendChild(b);
   });
@@ -448,7 +548,7 @@ function refreshBuy() {
 
 function toggleBuy() {
   if (!playing) return;
-  if (mode === 'on' && phase !== 'buy') return;
+  if (mode === 'on' && phase !== 'buy' && !buyOpen) return;       // açmak sadece buy fazında; açık menüyü her zaman kapatabilirsin
   buyOpen = !buyOpen;
   show('buy', buyOpen);
   refreshBuy();
@@ -457,23 +557,23 @@ function toggleBuy() {
 }
 
 function board() {
-  const rows = [{ name: 'Sen', team: myTeam, k: P.k, d: P.d }]
-    .concat(mode === 'on' ? (window._pl || []).filter(p => p.id !== myId) : []);
+  const rows = mode === 'on' && window._pl ? window._pl : [{ name: 'Sen', team: myTeam, k: P.k, d: P.d }];
   $('bt').innerHTML = '<tr><th>Oyuncu</th><th>Takım</th><th>K</th><th>D</th></tr>' +
-    rows.map(p => `<tr><td>${p.name}</td><td>${p.team}</td><td>${p.k}</td><td>${p.d}</td></tr>`).join('');
+    rows.map(p => `<tr><td>${esc(p.name)}${p.id === myId ? ' (sen)' : ''}</td><td>${esc(p.team)}</td><td>${p.k | 0}</td><td>${p.d | 0}</td></tr>`).join('');
 }
 
 function hud() {
   const id = curId(), w = WEAPONS[id];
   const a = w.melee ? null : ammoFor(id);
   $('hp').textContent = Math.max(0, Math.min(100, Math.round(P.hp)));
-  $('ar').textContent = Math.max(0, Math.round(P.hp - 100));
+  $('ar').textContent = Math.max(0, Math.round(P.armor));
   $('cr').textContent = mode === 'off' ? '∞' : P.credits;
   $('wn').textContent = w.n + (reloading ? ' (yenileniyor)' : '');
   $('am').textContent = a ? `${a.mag} / ${a.res}` : '';
-  $('rn').textContent = `${round} / 11`;
+  $('rn').textContent = `${round} / ${ECON.ROUNDS}`;
   $('sc').textContent = `${scores.A} - ${scores.B}`;
-  $('tm').textContent = mode === 'off' ? 'PRATİK' : (phase === 'buy' ? 'SATIN ' : '') + Math.floor(timer / 60) + ':' + String(timer % 60).padStart(2, '0');
+  const tt = Math.max(0, Math.ceil(timer));
+  $('tm').textContent = mode === 'off' ? 'PRATİK' : (phase === 'buy' ? 'SATIN ' : '') + Math.floor(tt / 60) + ':' + String(tt % 60).padStart(2, '0');
 
   const g = 6 + spreadNow() * 400;
   $('ch').style.setProperty('--g', g + 'px');
@@ -488,16 +588,24 @@ function hud() {
   }
 
   updateAbilityHUD();
-  // Cooldownlar
-  ['Q', 'E', 'C', 'X'].forEach(slot => {
-    if (P.cooldowns[slot] > 0) P.cooldowns[slot] = Math.max(0, P.cooldowns[slot] - 1 / 60);
-  });
+}
+
+function explodeFx() {
+  PA.audio.explode();
+  const fl = document.createElement('div');
+  fl.style.cssText = 'position:fixed;inset:0;background:#ff4400;z-index:99;opacity:.8;transition:opacity 1s;pointer-events:none';
+  document.body.appendChild(fl);
+  setTimeout(() => fl.style.opacity = 0, 100);
+  setTimeout(() => fl.remove(), 1200);
 }
 
 // Başlatma
 function start() {
   playing = true;
   PA.audio.init();
+  const fe = document.createElement('div');                             // flaş / körlük örtüsü (Phoenix, Reyna)
+  fe.id = 'abFlash'; fe.style.cssText = 'position:fixed;inset:0;z-index:98;opacity:0;pointer-events:none';
+  document.body.appendChild(fe);
   ['menu', 'lobby'].forEach(i => show(i, false));
   show('hud');
   buildBuy();
@@ -547,15 +655,22 @@ const NET = () => {
   });
   s.on('lobby', l => {
     window._pl = l;
+    const me = l.find(p => p.id === myId);
+    if (me) {                                                           // takım / ajan / hazır durumu sunucudan okunur
+      myTeam = me.team; P.agent = me.agent;
+      $('bReady').disabled = !!me.ready;
+      document.querySelectorAll('.agents button').forEach(x => x.classList.toggle('active', x.dataset.a === me.agent));
+    }
     P.idx = Math.max(0, l.filter(p => p.team === myTeam).findIndex(p => p.id === myId));
     $('pl').innerHTML = l.map(p =>
-      `<div>${p.name} — Takım ${p.team} — ${p.agent} ${p.ready ? '✔' : ''}</div>`
+      `<div>${esc(p.name)} — Takım ${esc(p.team)} — ${esc(p.agent)} ${p.ready ? '✔' : ''}</div>`
     ).join('');
   });
   s.on('start', () => {
     const me = window._pl.find(p => p.id === myId);
     myTeam = me.team;
     P.agent = me.agent || 'jett';
+    abSnap.d = null;
     window._pl.filter(p => p.team === myTeam).forEach((p, i) => {
       if (p.id === myId) P.idx = i;
     });
@@ -568,13 +683,16 @@ const NET = () => {
     round = d.round;
     scores = d.scores;
     phase = 'buy';
-    timer = 12;
+    timer = Math.ceil(d.t);
     window._pl = d.players;
+    const me = d.players.find(p => p.id === myId);
+    if (me) { P.k = me.k; P.d = me.d; }
     SPIKE.reset();
-    if (!P.alive || round === 1) { P.primary = null; P.side = 'classic'; give('classic'); }
-    P.alive = true;
-    P.hp = 100 + P.shield;
-    if (!P.ammo[P.side]) give(P.side);
+    clearAbilityFx();
+    plantState.active = false;
+    P.alive = true; P.nde = false; P.hp = 100;
+    P.speedT = 0; P.dash = null; P.bladeT = 0;
+    if (P.cur === 'blade') equip(P.primary || P.side);
     Object.values(remotes).forEach(r => {
       r.g.visible = true;
       r.alive = true;
@@ -586,9 +704,32 @@ const NET = () => {
     spawn();
     $('msg').textContent = '';
   });
+  s.on('inv', d => {                                                     // kredi / silah / kalkan: tek otorite sunucu
+    P.credits = d.credits; P.armor = d.armor || 0;
+    if (d.side && (d.side !== P.side || !P.ammo[d.side])) give(d.side);
+    if (d.primary && d.primary !== P.primary) give(d.primary);
+    else if (!d.primary && P.primary) { P.primary = null; if (P.cur === 'primary') equip(P.side); }
+    refreshBuy();
+  });
+  s.on('bought', () => PA.audio.buy());
+  s.on('buyDenied', d => { PA.audio.deny(); feed({ credits: 'Yetersiz kredi', owned: 'Zaten sende var', unknown: 'Geçersiz ürün' }[d.reason] || 'Satın alınamadı'); });
+  s.on('ab', d => { abSnap.d = d; abSnap.t0 = performance.now(); P.ultCharge = d.pts; });
+  s.on('abilityDeny', d => { PA.audio.deny(); feed({ cooldown: 'Yetenek hazır değil', noorb: 'Yakında küre yok', notarget: 'Hedef yok' }[d.reason] || 'Yetenek kullanılamıyor'); });
+  s.on('ability', onAbility);
+  s.on('abilityResolve', onResolve);
+  s.on('status', d => { if (d.type === 'speed') { P.speedMult = d.mult; P.speedT = d.dur; } });
+  s.on('orb', d => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(.22, 10, 8), new THREE.MeshBasicMaterial({ color: d.type === 'soul' ? 0xc04bff : 0xff6fb5 }));
+    m.position.set(d.x, d.y + 1, d.z); scene.add(m); orbsFx[d.id] = { m, left: d.dur };
+  });
+  s.on('orbGone', d => removeOrb(d.id));
+  s.on('rib', d => { if (d.id === myId) { P.pos.set(d.x, d.y, d.z); P.vel.set(0, 0, 0); } });
+  s.on('posFix', d => { P.pos.set(d.x, d.y, d.z); P.vel.set(0, 0, 0); });   // sunucu şüpheli konumu reddetti
+  s.on('msg', m => feed(m));
   s.on('tick', d => {
     phase = d.phase;
-    timer = d.t;
+    timer = Math.ceil(d.t);
+    if (d.spike && d.spike.planted && SPIKE.planted) SPIKE.timer = d.spike.timer;
     if (phase === 'live') {
       MapGen.setBarriers(false);
       if (buyOpen) toggleBuy();
@@ -601,35 +742,37 @@ const NET = () => {
     r.yaw = d.yaw;
     r.pitch = d.pitch || 0;
     if (!r.init) { r.g.position.copy(r.tp); r.init = true; }
-    if (WEAPONS[d.w]) setRemoteWeapon(r, d.w);
+    if (d.w && WEAPONS[d.w]) setRemoteWeapon(r, d.w);
   });
-  s.on('hp', d => {
-    window._pl = d.players;
-    if (d.killer) {
-      const nm2 = i => (d.players.find(p => p.id === i) || {}).name || '?';
-      feed(nm2(d.killer) + '  ✕  ' + nm2(d.id));
-    }
+  s.on('hp', d => {                                                      // { id, hp, armor }
     if (d.id === myId) {
-      P.hp = d.hp;
-      PA.audio.hit();
-      flash();
-      if (d.hp <= 0) { P.alive = false; P.d++; $('msg').textContent = 'ÖLDÜN'; }
-    } else if (d.hp <= 0 && remotes[d.id]) {
-      remotes[d.id].g.visible = true;
-      PA.animateAgent(remotes[d.id].g, 1 / 60, 'dead');
-      remotes[d.id].alive = false;
-    }
-    if (d.killer === myId) {
-      P.k++;
-      P.credits = Math.min(9000, P.credits + 200);
-      P.ultCharge = Math.min(AGENTS[P.agent].ultCost, P.ultCharge + 1);
-    }
+      if (d.hp < P.hp || d.armor < P.armor) { PA.audio.hurt(); flash(); }
+      P.hp = d.hp; P.armor = d.armor;
+    } else if (remotes[d.id]) remotes[d.id].hp = d.hp;
+  });
+  s.on('kill', d => {                                                    // { id, killer, w, head, players }
+    window._pl = d.players;
+    const nm2 = i => (d.players.find(p => p.id === i) || {}).name || '?';
+    feed((d.killer ? nm2(d.killer) : 'Spike') + '  ✕  ' + nm2(d.id) + (d.head ? '  ☠' : ''));
+    const me = d.players.find(p => p.id === myId);
+    if (me) { P.k = me.k; P.d = me.d; }
+    if (d.id === myId) { P.hp = 0; if (!P.nde) P.alive = false; $('msg').textContent = 'ÖLDÜN'; }
+    else if (remotes[d.id]) remotes[d.id].alive = false;
+    if (d.killer === myId && P.bladeT > 0) P.ammo.blade = { mag: WEAPONS.blade.mag, res: 0 };   // Blade Storm: kill'de yenilenir
+  });
+  s.on('nde', d => { if (d.id === myId) { P.nde = true; P.alive = true; $('msg').textContent = 'ÖLÜ DEĞİLSİN — bir düşman öldür!'; } });
+  s.on('ndeEnd', d => { if (d.id === myId) { P.nde = false; P.alive = false; $('msg').textContent = 'ÖLDÜN'; } });
+  s.on('revive', d => {
+    if (d.id === myId) { P.alive = true; P.nde = false; P.hp = d.hp; P.pos.set(d.x, d.y, d.z); P.vel.set(0, 0, 0); $('msg').textContent = ''; }
+    else if (remotes[d.id]) { const r = remotes[d.id]; r.alive = true; r.hp = d.hp; r.tp.set(d.x, d.y, d.z); r.g.position.copy(r.tp); r.init = true; }
   });
   s.on('roundEnd', d => {
     scores = d.scores;
     phase = 'end';
     $('msg').textContent = d.winner === myTeam ? 'RAUNT KAZANILDI' : 'RAUNT KAYBEDİLDİ';
     window._pl = d.players;
+    plantState.active = false;
+    PA.audio[d.winner === myTeam ? 'win' : 'lose']();
   });
   s.on('matchEnd', d => {
     gameOver = true;
@@ -652,24 +795,22 @@ const NET = () => {
     }
   });
   s.on('spikePlanted', d => {
-    SPIKE.planted = true;
-    SPIKE.site = d.site;
+    SPIKE.reset();
+    SPIKE.plant(new THREE.Vector3(d.x, d.y, d.z), d.site);               // sunucudaki gerçek konumda görünür
     SPIKE.timer = d.timer;
+    if (plantState.active && plantState.type === 'plant') plantState.active = false;
     $('msg').textContent = 'SPIKE KURULDU!';
   });
-  s.on('spikeExploded', () => {
-    PA.audio.spikeExplode();
-    const fl = document.createElement('div');
-    fl.style.cssText = 'position:fixed;inset:0;background:#ff4400;z-index:99;opacity:.8;transition:opacity 1s';
-    document.body.appendChild(fl);
-    setTimeout(() => fl.style.opacity = 0, 100);
-    setTimeout(() => fl.remove(), 1200);
-    SPIKE.reset();
-  });
+  s.on('spikeExploded', () => { explodeFx(); SPIKE.reset(); });
   s.on('spikeDefused', () => {
     $('msg').textContent = 'SPIKE ÇÖZÜLDÜ!';
+    PA.audio.defused();
     SPIKE.reset();
   });
+  s.on('plantProgress', d => { if (d.id === myId && plantState.type === 'plant') plantState.progress = d.p * ECON.PLANT_TIME; });
+  s.on('defuseProgress', d => { if (d.id === myId && plantState.type === 'defuse') plantState.progress = d.p * ECON.DEFUSE_TIME; });
+  s.on('plantCancel', d => { if (d.id === myId && plantState.type === 'plant') { plantState.active = false; $('msg').textContent = ''; } });
+  s.on('defuseCancel', d => { if (d.id === myId && plantState.type === 'defuse') { plantState.active = false; $('msg').textContent = ''; } });
   s.on('left', id => removeRemote(id));
   s._nm = nm;
   return s;
@@ -688,8 +829,8 @@ $('bJoin').onclick = () => {
   const s = NET();
   if (s) s.emit('join', $('code').value.trim(), $('name').value || 'Ajan');
 };
-$('tA').onclick = () => { myTeam = 'A'; Net.emit('team', 'A'); };
-$('tB').onclick = () => { myTeam = 'B'; Net.emit('team', 'B'); };
+$('tA').onclick = () => Net.emit('team', 'A');          // takım sunucu onayıyla 'lobby' olayından okunur
+$('tB').onclick = () => Net.emit('team', 'B');
 $('bReady').onclick = () => { $('bReady').disabled = true; Net.emit('ready'); };
 
 // Ajan seçimi
@@ -698,14 +839,13 @@ function bindAgentButtons() {
     b.onclick = () => {
       document.querySelectorAll('.agents button').forEach(x => x.classList.remove('active'));
       b.classList.add('active');
-      P.agent = b.dataset.a;
       Net.emit('agent', b.dataset.a);
     };
   });
 }
 const lobbyAgents = document.getElementById('agentPick');
 if (lobbyAgents) {
-  ['jett', 'phoenix', 'reyna', 'sage'].forEach(a => {
+  AGENT_IDS.forEach(a => {
     const b = document.createElement('button');
     b.dataset.a = a;
     b.textContent = AGENTS[a].name;
@@ -725,9 +865,11 @@ addEventListener('keydown', e => {
   if (e.code === 'KeyR') reload();
   if (buyOpen) return;
 
-  if (e.code === 'Digit1' && P.primary) equip(P.primary);
-  if (e.code === 'Digit2') equip(P.side);
-  if (e.code === 'Digit3') equip('knife');
+  if (P.bladeT <= 0) {
+    if (e.code === 'Digit1' && P.primary) equip(P.primary);
+    if (e.code === 'Digit2') equip(P.side);
+    if (e.code === 'Digit3') equip('knife');
+  }
   if (e.code === 'KeyQ') useAbility('Q');
   if (e.code === 'KeyE') useAbility('E');
   if (e.code === 'KeyC') useAbility('C');
@@ -746,13 +888,13 @@ addEventListener('keyup', e => {
 let plantState = { active: false, progress: 0, type: null };
 function tryPlantOrDefuse() {
   if (!P.alive) return;
+  if (mode === 'on' && phase !== 'live') return;
   const site = MapGen.inSite(P.pos);
   if (myTeam === 'A' && site && !SPIKE.planted) {
     plantState = { active: true, progress: 0, type: 'plant', site };
     if (mode === 'on') Net.emit('plantStart');
-  } else if (myTeam === 'B' && SPIKE.planted) {
-    const dist = Math.hypot(P.pos.x - (SPIKE.obj ? SPIKE.obj.position.x : 0),
-                            P.pos.z - (SPIKE.obj ? SPIKE.obj.position.z : 0));
+  } else if (myTeam === 'B' && SPIKE.planted && SPIKE.obj) {
+    const dist = Math.hypot(P.pos.x - SPIKE.obj.position.x, P.pos.z - SPIKE.obj.position.z);
     if (dist < 3) {
       plantState = { active: true, progress: 0, type: 'defuse' };
       if (mode === 'on') Net.emit('defuseStart');
@@ -760,8 +902,9 @@ function tryPlantOrDefuse() {
   }
 }
 function cancelPlantOrDefuse() {
-  if (plantState.active && plantState.type === 'defuse' && mode === 'on') {
-    Net.emit('defuseCancel');
+  if (plantState.active) {
+    if (mode === 'on') Net.emit(plantState.type === 'defuse' ? 'defuseCancel' : 'plantCancel');   // F bırakılınca sunucu da iptal etsin
+    $('msg').textContent = '';
   }
   plantState.active = false;
   plantState.progress = 0;
@@ -770,17 +913,14 @@ function updatePlant(dt) {
   if (!plantState.active) return;
   plantState.progress += dt;
   if (plantState.type === 'plant') {
-    $('msg').textContent = `SPIKE KURULUYOR ${Math.floor(plantState.progress / 3 * 100)}%`;
-    if (mode === 'on') Net.emit('plantTick', { progress: plantState.progress, site: plantState.site });
-    if (plantState.progress >= 3) {
-      // Lokal (pratik)
-      if (mode === 'off') SPIKE.plant(P.pos.clone(), plantState.site);
+    $('msg').textContent = `SPIKE KURULUYOR ${Math.min(100, Math.floor(plantState.progress / ECON.PLANT_TIME * 100))}%`;
+    if (plantState.progress >= ECON.PLANT_TIME) {
+      if (mode === 'off') SPIKE.plant(P.pos.clone(), plantState.site);     // pratik: yerel; online: sunucu 'spikePlanted' yollar
       plantState.active = false;
     }
   } else if (plantState.type === 'defuse') {
-    $('msg').textContent = `ÇÖZÜLÜYOR ${Math.floor(plantState.progress / 7 * 100)}%`;
-    if (mode === 'on') Net.emit('defuseTick', { progress: plantState.progress });
-    if (plantState.progress >= 7) {
+    $('msg').textContent = `ÇÖZÜLÜYOR ${Math.min(100, Math.floor(plantState.progress / ECON.DEFUSE_TIME * 100))}%`;
+    if (plantState.progress >= ECON.DEFUSE_TIME) {
       if (mode === 'off') SPIKE.reset();
       plantState.active = false;
     }
@@ -816,10 +956,7 @@ function spectate(dt) {
     if (!r.init) continue;
     r.g.position.lerp(r.tp, k);
     r.g.rotation.y = r.yaw;
-    if (r.alive) {
-      const dist = Math.hypot(r.tp.x - P.pos.x, r.tp.z - P.pos.z);
-      PA.animateAgent(r.g, dt, dist < 1 ? 'idle' : 'walk');
-    }
+    PA.animateAgent(r.g, dt, animSt(!r.alive ? 'dead' : r.g.position.distanceTo(r.tp) > .1 ? 'walk' : 'idle'));
   }
   if (vm) vm.visible = P.alive && !(P.scoped && WEAPONS[P.wid].scope);
 }
@@ -834,9 +971,15 @@ let last = performance.now(), netT = 0;
   if (playing && !gameOver) {
     physics(dt);
     if (mouseDown && WEAPONS[curId()].auto) fire();
-    updBots(now / 1000);
+    updBots(now / 1000, dt);
     updatePlant(dt);
-    if (SPIKE.planted) SPIKE.update(dt);
+    if (SPIKE.planted) {
+      const left = SPIKE.update(dt);
+      if (mode === 'off' && left <= 0) { explodeFx(); SPIKE.reset(); }      // pratik: süre bitince patlar
+    }
+    updProjs(dt);
+    updAbFx(dt);
+    if (P.bladeT > 0 && (P.bladeT -= dt) <= 0) equip(P.primary || P.side);  // Blade Storm süresi bitti
 
     kick *= Math.pow(.001, dt);
     if (vm) {
@@ -848,7 +991,7 @@ let last = performance.now(), netT = 0;
       const f = fx[i];
       f.t -= dt;
       if (f.spark) f.m.position.addScaledVector(f.m.userData.v, dt);
-      if (f.t <= 0) { scene.remove(f.m); fx.splice(i, 1); }
+      if (f.t <= 0) { scene.remove(f.m); if (f.m.geometry) f.m.geometry.dispose(); if (f.m.material) f.m.material.dispose(); fx.splice(i, 1); }
     }
 
     if (mode === 'on') {
