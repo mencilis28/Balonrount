@@ -55,10 +55,11 @@
     PLANT: 300, DEFUSE: 300,
     ROUNDS: 11, EARLY_CLINCH: false,
     BUY_TIME: 20, LIVE_TIME: 100, SPIKE_TIME: 45, PLANT_TIME: 4, DEFUSE_TIME: 7, ROUND_END_TIME: 5,
-    SITES: { A: { x: -37, z: -19, r: 9 }, B: { x: 37, z: -19, r: 9 } },
+    // Site'lar dikdörtgen: merkez (x,z) + yarım genişlik hw (x ekseni) / yarım derinlik hd (z ekseni)
+    SITES: { A: { x: -20, z: -35.5, hw: 5, hd: 7.5 }, B: { x: -24.5, z: 32, hw: 6.5, hd: 7 } },
 
     siteAt(x, z) {
-      for (const k in this.SITES) { const s = this.SITES[k]; if (Math.hypot(x - s.x, z - s.z) <= s.r) return k; }
+      for (const k in this.SITES) { const s = this.SITES[k]; if (Math.abs(x - s.x) <= s.hw && Math.abs(z - s.z) <= s.hd) return k; }
       return null;
     },
     // kayıp serisi (bu kayıp dahil) -> raunt kaybı ödülü: 1900 / 2400 / 2900
