@@ -2,7 +2,7 @@
 const $ = id => document.getElementById(id);
 const show = (id, v = true) => $(id).classList.toggle('hide', !v);
 const esc = t => String(t).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-const animSt = st => ({ speed: st === 'walk' ? 4.5 : 0, dead: st === 'dead' });
+const animSt = (st, pitch) => ({ speed: st === 'walk' ? 4.5 : 0, dead: st === 'dead', pitch: pitch || 0 });
 
 const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true });
 renderer.shadowMap.enabled = true;
@@ -224,6 +224,7 @@ function addRemote(p) {
       targets.push(o);
     }
   });
+  PA.setCharWeapon(g, 'classic');      // silah hitbox'a dahil edilmez (traverse'den sonra eklenir)
   g.position.set(p.x || 0, 0, p.z || 0);
   scene.add(g);
   remotes[p.id] = { g, team: p.team, tp: new THREE.Vector3(), yaw: 0, pitch: 0, alive: true, init: false, hp: 100 };
@@ -254,6 +255,7 @@ function makeBots() {
         targets.push(o);
       }
     });
+    PA.setCharWeapon(g, 'vandal');
     const b = { bot: true, g, hp: 100, x, z, moves: m, ph: i * 2, dead: 0 };
     g.userData.hitboxes.forEach(o => o.userData.owner.ref = b);
     g.position.set(x, 0, z);
@@ -954,6 +956,7 @@ const NET = () => {
 
 function setRemoteWeapon(r, w) {
   r.w = w;
+  PA.setCharWeapon(r.g, w);
 }
 
 $('bCreate').onclick = () => {
@@ -1099,7 +1102,7 @@ function spectate(dt) {
     if (!r.init) continue;
     r.g.position.lerp(r.tp, k);
     r.g.rotation.y = r.yaw;
-    PA.animateAgent(r.g, dt, animSt(!r.alive ? 'dead' : r.g.position.distanceTo(r.tp) > .1 ? 'walk' : 'idle'));
+    PA.animateAgent(r.g, dt, animSt(!r.alive ? 'dead' : r.g.position.distanceTo(r.tp) > .1 ? 'walk' : 'idle', r.pitch));
   }
   if (vm) vm.visible = P.alive && !(P.scoped && WEAPONS[P.wid].scope);
 }
