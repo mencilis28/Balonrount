@@ -124,6 +124,36 @@ PA.textures = () => PA._t || (PA._t = {
     x.fillStyle = 'rgba(212,160,23,.45)'; x.fillRect(0, h - 10, w, 10);
     speckle(x, w, h, 1400, .3, 37);
   }),
+  // --- PBR yardımcıları: gri tonlu bump / roughness haritaları (zemin derzleri, perçinler, aşınma) ---
+  floorBump: cvTex(512, 512, (x, w, h) => {
+    x.fillStyle = '#b4b4b4'; x.fillRect(0, 0, w, h);
+    x.strokeStyle = '#3c3c3c'; x.lineWidth = 6;
+    for (let i = 0; i <= 512; i += 128) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, 512); x.moveTo(0, i); x.lineTo(512, i); x.stroke(); }
+    x.fillStyle = '#e6e6e6';
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) for (const [dx, dy] of [[12, 12], [116, 12], [12, 116], [116, 116]]) { x.beginPath(); x.arc(i * 128 + dx, j * 128 + dy, 4, 0, 7); x.fill(); }
+    speckle(x, w, h, 5000, .35, 41);
+  }),
+  floorRough: cvTex(512, 512, (x, w, h) => {
+    x.fillStyle = '#8c8c8c'; x.fillRect(0, 0, w, h);                         // ~0.55 pürüzlülük
+    const r = PA.rng(51);
+    for (let i = 0; i < 4; i++) for (let j = 0; j < 4; j++) { const v = 120 + (r() * 60 | 0); x.fillStyle = `rgb(${v},${v},${v})`; x.fillRect(i * 128 + 4, j * 128 + 4, 120, 120); }
+    x.strokeStyle = '#f0f0f0'; x.lineWidth = 6;                               // derzler mat
+    for (let i = 0; i <= 512; i += 128) { x.beginPath(); x.moveTo(i, 0); x.lineTo(i, 512); x.moveTo(0, i); x.lineTo(512, i); x.stroke(); }
+    speckle(x, w, h, 3000, .5, 43);
+  }),
+  wallBump: cvTex(256, 256, (x, w, h) => {
+    x.fillStyle = '#a8a8a8'; x.fillRect(0, 0, w, h);
+    x.fillStyle = '#404040'; for (let i = 0; i < 4; i++) x.fillRect(0, i * 64, w, 3);
+    x.fillRect(0, 0, 3, h); x.fillRect(127, 0, 3, h);
+    x.fillStyle = '#e8e8e8'; for (let i = 0; i < 4; i++) for (const bx of [8, 120, 136, 248]) { x.beginPath(); x.arc(bx, i * 64 + 10, 3, 0, 7); x.fill(); }
+    speckle(x, w, h, 2500, .4, 47);
+  }),
+  // Silah rayı (picatinny) dişleri — ince şeritli doku
+  rail: cvTex(128, 16, (x, w, h) => {
+    x.fillStyle = '#2b2f36'; x.fillRect(0, 0, w, h);
+    x.fillStyle = '#0d0f12'; for (let i = 0; i < w; i += 8) x.fillRect(i, 0, 4, h);
+    x.fillStyle = 'rgba(255,255,255,.12)'; x.fillRect(0, 0, w, 2);
+  }),
   siteA: PA.siteTex('A', '255,70,85'),
   siteB: PA.siteTex('B', '70,170,255')
 });
@@ -150,11 +180,11 @@ PA.sprite = name => {
 
 /* ---------------- Ses motoru (Web Audio) ---------------- */
 PA.audio = (() => {
-  let ctx = null, master = null, nbuf = null;
+  let ctx = null, master = null, nbuf = null, vol = .75, muted = false;
   const init = () => {
     if (ctx) { if (ctx.state === 'suspended') ctx.resume(); return; }
     ctx = new (window.AudioContext || window.webkitAudioContext)();
-    master = ctx.createGain(); master.gain.value = .75;
+    master = ctx.createGain(); master.gain.value = muted ? 0 : vol;
     const comp = ctx.createDynamicsCompressor(); master.connect(comp); comp.connect(ctx.destination);
     nbuf = ctx.createBuffer(1, ctx.sampleRate * 3, ctx.sampleRate);
     const d = nbuf.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
@@ -217,6 +247,10 @@ PA.audio = (() => {
 
   const api = {
     init,
+    setVolume(v) { vol = Math.max(0, Math.min(1, +v || 0)); if (master) master.gain.value = muted ? 0 : vol; },
+    setMuted(m) { muted = !!m; if (master) master.gain.value = muted ? 0 : vol; },
+    getVolume() { return vol; },
+    kill() { tone(1200, 1900, .12, .3, 'triangle'); tone(1800, 2600, .16, .22, 'triangle', .07); },
     shot(id, v = 1) {
       const w = WEAPONS[id] || WEAPONS.classic, c = CLS[w.cls];
       if (w.cls === 'melee') return noise(.14, 1500, .28 * v, 'bandpass', 1, 3200);

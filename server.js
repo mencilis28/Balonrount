@@ -105,6 +105,7 @@ function damage(r, t, amount, killer, meta) {
   if (t.armor > 0) { const a = Math.min(t.armor, rem); t.armor -= a; rem -= a; }
   t.hp -= rem;
   if (meta.nonLethal && t.hp < 1) t.hp = 1;
+  if (killer && killer.id && killer.id !== t.id && !meta.nonLethal) t.lastAtk = killer.id;   // saldırı yönü göstergesi için
   r.dirty.add(t.id);
   if (t.hp <= 0) { t.hp = 0; onDeath(r, t, killer, meta); return true; }
   return false;
@@ -168,7 +169,7 @@ function tick(r) {
 }
 
 function flush(r) {
-  r.dirty.forEach(id => { const p = r.players[id]; if (p) emit(r, 'hp', { id, hp: Math.round(p.hp * 10) / 10, armor: Math.round(p.armor) }); });
+  r.dirty.forEach(id => { const p = r.players[id]; if (p) { emit(r, 'hp', { id, hp: Math.round(p.hp * 10) / 10, armor: Math.round(p.armor), by: p.lastAtk || null }); p.lastAtk = null; } });
   r.dirty.clear();
   if (r.n % 5 === 0) players(r).forEach(sendAb);
 }
@@ -463,10 +464,13 @@ io.on('connection', s => {
     sendInv(p); s.emit('bought', { id });
   });
 
+  on('ping2', (_, cb) => { if (typeof cb === 'function') cb(); });   // gecikme ölçümü
+
   on('pos', d => {
     const p = r && r.players[s.id];
     if (!p || !d || (p.hp <= 0 && !p.nde)) return;
-    const t = now(), nx = num(d.x), ny = num(d.y), nz = num(d.z);
+    const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const t = now(), nx = cl(num(d.x), -150, 150), ny = cl(num(d.y), -2, 40), nz = cl(num(d.z), -150, 150);   // harita dışı/aşırı değerler kırpılır
     // Canlı raundda makul hızı aşan konum reddedilir (ışınlanma / hız hilesi); buy/roundEnd serbest
     const dt = Math.min(2, Math.max(.05, t - (p.lastT || t)));
     const moved = Math.hypot(nx - p.x, nz - p.z);
@@ -476,7 +480,7 @@ io.on('connection', s => {
     }
     p.x = nx; p.y = ny; p.z = nz; p.yaw = num(d.yaw); p.lastT = t;
     if (r.phase !== 'live') p.free = true; else if (p.free && moved < 8) p.free = false;
-    s.to(r.code).emit('pos', { id: s.id, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: num(d.pitch), w: hasOwn(WEAPONS, d.w) ? d.w : null, st: d.st | 0 });
+    s.to(r.code).emit('pos', { id: s.id, x: p.x, y: p.y, z: p.z, yaw: p.yaw, pitch: cl(num(d.pitch), -1.6, 1.6), w: hasOwn(WEAPONS, d.w) ? d.w : null, st: d.st | 0 });
   });
 
   on('shot', d => {

@@ -64,6 +64,19 @@
     }
   };
   const AGENT_IDS = Object.keys(AGENTS);
+  /* ---- Ajan kayıt defteri (AGENT_ROSTER): görsel + model + hitbox verisi tek yerde ----
+     modelPath: GLB dosyası; fallbackStyle: GLB yoksa prosedürel görünüm anahtarı (PA.LOOK).
+     scale/yOffset/yawOffset/eyeHeight: GLB normalizasyonu için; hitboxRadius/Height: kapsül ölçüsü. */
+  const ROSTER_META = {
+    jett:    { accentColor: 0x4fc3f7, secondaryColor: 0x2b3f66, emissiveColor: 0x7fd4ff, modelPath: 'models/jett__valorant-guided.glb',    fallbackStyle: 'jett',    desc: 'Atik ve havadan vuran düellocu: süzül, atıl, bıçak fırtınası.' },
+    phoenix: { accentColor: 0xff8a33, secondaryColor: 0xe8661c, emissiveColor: 0xffc24a, modelPath: 'models/phoenix__valorant-guided.glb', fallbackStyle: 'phoenix', desc: 'Ateşle öne çık: kendini iyileştiren alev, kör eden eğri el bombası.' },
+    reyna:   { accentColor: 0xc04bff, secondaryColor: 0x2d1b3f, emissiveColor: 0xc04bff, modelPath: 'models/reyna_valorant-guided.glb',    fallbackStyle: 'reyna',   desc: 'Her öldürmeyle güçlen: ruh küresi ye, iyileş, görünmez ol.' },
+    sage:    { accentColor: 0x3ddca0, secondaryColor: 0xe9f3ee, emissiveColor: 0x3ddca0, modelPath: 'models/sage__valorant-guided.glb',    fallbackStyle: 'sage',    desc: 'Takımını ayakta tut: duvar, yavaşlatma, iyileştirme, diriltme.' },
+    clove:   { accentColor: 0xff6fb5, secondaryColor: 0x4a2a63, emissiveColor: 0xff6fb5, modelPath: 'models/clove__valorant-guided.glb',   fallbackStyle: 'clove',   desc: 'Ölümden sonra da savaşan kontrolcü: sis, aldatma, geri dönüş.' }
+  };
+  const ROSTER_DEFAULT = { scale: 1, yOffset: 0, yawOffset: Math.PI, eyeHeight: 1.6, hitboxRadius: .35, hitboxHeight: 1.8 };
+  Object.keys(AGENTS).forEach(id => Object.assign(AGENTS[id], ROSTER_DEFAULT, ROSTER_META[id] || {}, { id }));
+  const AGENT_ROSTER = AGENTS;                        // ajan kayıt defteri = AGENTS (geriye dönük uyumlu)
 
   /* Yük / bekleme / ulti puanı durumu — sunucu, online istemci (HUD) ve pratik modu aynı sınıfı kullanır. */
   class AbilityState {
@@ -168,5 +181,5 @@
     }
   };
 
-  return { AGENTS, AGENT_IDS, AbilityState, ABIL };
+  return { AGENTS, AGENT_IDS, AGENT_ROSTER, AbilityState, ABIL };
 });

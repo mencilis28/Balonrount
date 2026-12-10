@@ -105,6 +105,13 @@ PA.buildWeaponModel = id => {
     add(PA.geo.box(.015, .03, .03), dark, 0, H * .62, -L * .35 + .05, slide); void sc;
   }
   if (s.bipod) { add(PA.geo.box(.006, .09, .006), steel, .025, -H * .1, bz - .15, g, .6); add(PA.geo.box(.006, .09, .006), steel, -.025, -H * .1, bz - .15, g, .6); }
+  // Üçüncül detay: picatinny rayı (dişli doku), ejeksiyon penceresi, el koruyucu havalandırma
+  if (!pistol) {
+    const rail = PA.cache.mat.rail || (PA.cache.mat.rail = new THREE.MeshStandardMaterial({ map: PA.textures().rail, metalness: .7, roughness: .5 }));
+    add(PA.geo.box(W * .5, .008, L * .7), rail, 0, H * .46, -L * .5, slide);
+  }
+  add(PA.geo.box(.004, H * .2, L * .16), dark, W * .5, H * .2, -L * .3, slide);
+  if (s.fore) { add(PA.geo.box(W * 1.07, .008, s.bar * .5), dark, 0, -H * .02, bz - s.bar * .38); add(PA.geo.box(W * 1.07, .008, s.bar * .5), dark, 0, -H * .14, bz - s.bar * .38); }
   // Aksan çizgisi (silahı ayırt etmek için)
   add(PA.geo.box(W * 1.02, H * .08, L * .25), acc, 0, -H * .22, -L * .7 + .02);
 

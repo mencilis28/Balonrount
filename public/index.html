@@ -36,6 +36,7 @@
 
 <!-- HUD -->
 <div id="hud" class="hide">
+  <canvas id="mm"></canvas><div id="dirInd"><i></i></div><div id="vig"></div><div id="fps" class="hide"></div>
   <div id="top">
     <span id="rn">1/11</span>
     <span id="tm">0:00</span>
@@ -45,7 +46,7 @@
   <div id="ch"><i></i><i></i><i></i><i></i><b></b></div>
   <div id="hit"></div>
   <div id="msg"></div>
-  <div id="bl">♥ <b id="hp">100</b> ◈ <b id="ar">0</b><br>₡ <b id="cr">800</b></div>
+  <div id="bl">♥ <b id="hp">100</b> ◈ <b id="ar">0</b><br>₡ <b id="cr">800</b><div class="bars"><i id="hpb"></i><i id="arb"></i></div></div>
   <div id="br"><b id="wn"></b><br><b id="am"></b></div>
   <div id="abilities">
     <div class="ab" data-k="Q"><span class="ab-key">Q</span><span class="ab-name">—</span><span class="ab-cd"></span></div>
@@ -66,6 +67,15 @@
       <button id="bExit" class="btn-danger">ÇIKIŞ</button>
     </div>
     <div id="escSettings" class="hide">
+      <h3>SES</h3>
+      <div class="opt-row"><span>Ana Ses</span><b id="vVol">75%</b></div>
+      <input id="rVol" type="range" min="0" max="100" step="1" value="75">
+      <label class="chk-row"><input id="cMute" type="checkbox"><span>Sessiz</span></label>
+
+      <h3>GRAFİK</h3>
+      <div class="qrow"><button class="btn-alt qbtn" data-q="low">DÜŞÜK</button><button class="btn-alt qbtn" data-q="med">ORTA</button><button class="btn-alt qbtn" data-q="high">YÜKSEK</button></div>
+      <label class="chk-row"><input id="cFps" type="checkbox"><span>FPS / çizim sayacı</span></label>
+
       <h3>CROSSHAIR &amp; HASSASİYET</h3>
 
       <div class="opt-row">
@@ -134,6 +144,7 @@
 <script src="js/model.js"></script>
 <script src="js/characterModels.js"></script>
 <script src="js/map.js"></script>
+<script src="js/minimap.js"></script>
 <script src="js/spike.js"></script>
 <script src="js/network.js"></script>
 <script src="js/main.js"></script>

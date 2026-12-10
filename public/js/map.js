@@ -141,8 +141,8 @@ const MapGen = {
     if (this._built) return; this._built = true;
     const T = PA.textures(), TILE = 4;
     const M = {
-      floor: new THREE.MeshStandardMaterial({ map: T.floor, roughness: .55, metalness: .45 }),
-      wall: new THREE.MeshStandardMaterial({ map: T.wall, roughness: .9 }),
+      floor: new THREE.MeshStandardMaterial({ map: T.floor, bumpMap: T.floorBump, bumpScale: .7, roughnessMap: T.floorRough, roughness: 1, metalness: .4 }),
+      wall: new THREE.MeshStandardMaterial({ map: T.wall, bumpMap: T.wallBump, bumpScale: .8, roughness: .88 }),
       crate: new THREE.MeshStandardMaterial({ map: T.crate, roughness: .8 }),
       ramp: new THREE.MeshStandardMaterial({ map: T.ramp, roughness: .7, metalness: .3 }),
       bar: new THREE.MeshBasicMaterial({ map: T.barrier, transparent: true, opacity: .6, side: THREE.DoubleSide, depthWrite: false }),
@@ -152,7 +152,7 @@ const MapGen = {
 
     // Zemin — doku, yüzey boyutuna orantılı tekrar eder (4 m'de bir karo)
     const b = MAP_LAYOUT.bounds, fw = b.x1 - b.x0, fd = b.z1 - b.z0;
-    T.floor.repeat.set(fw / TILE, fd / TILE);
+    [T.floor, T.floorBump, T.floorRough].forEach(t => t.repeat.set(fw / TILE, fd / TILE));   // üç harita aynı karoda hizalı
     const fl = new THREE.Mesh(new THREE.PlaneGeometry(fw, fd), M.floor);
     fl.rotation.x = -Math.PI / 2; fl.receiveShadow = true; scene.add(fl); this.meshes.push(fl);
 
@@ -162,6 +162,17 @@ const MapGen = {
       const sz = s.hw ? Math.min(s.hw, s.hd) * 2.2 : s.r * 2.2;
       const m = new THREE.Mesh(new THREE.PlaneGeometry(sz, sz), M.mark(k));
       m.rotation.x = -Math.PI / 2; m.position.set(s.x, .03, s.z); m.renderOrder = 1; scene.add(m);
+    }
+
+    // Site işaret sütunları: uzaktan okunabilir, düşük maliyetli (additive, depthWrite kapalı)
+    this.beacons = [];
+    for (const k of ['A', 'B']) {
+      const s = this.sites[k], col = k === 'A' ? 0xff4655 : 0x46aaff;
+      const beam = new THREE.Mesh(
+        new THREE.CylinderGeometry(1.1, 1.1, 6.5, 20, 1, true),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: .10, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
+      );
+      beam.position.set(s.x, 3.25, s.z); beam.raycast = () => {}; scene.add(beam); this.beacons.push(beam);
     }
 
     // Kutu UV'leri: dünya boyutuna göre karo (gerilme olmaz)
@@ -207,7 +218,9 @@ const MapGen = {
     sun.position.set(35, 70, 30);
     sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -.0006;
     Object.assign(sun.shadow.camera, { left: -62, right: 62, top: 62, bottom: -62, near: 1, far: 150 });
-    scene.add(sun);
+    scene.add(sun); this.sun = sun;
+    const fill = new THREE.DirectionalLight(0xbfd8ff, .35);        // gölgesiz soğuk dolgu: karanlık yüzleri okunur tutar
+    fill.position.set(-30, 25, -20); scene.add(fill);
 
     this.decorate(scene, T, boxGeo);
   },

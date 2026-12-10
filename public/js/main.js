@@ -12,6 +12,9 @@ scene.fog = new THREE.Fog(0xa8dcff, 45, 155);
 const cam = new THREE.PerspectiveCamera(75, 1, .05, 300);
 cam.rotation.order = 'YXZ';
 scene.add(cam);
+const muzzleLight = new THREE.PointLight(0xffc266, 0, 14);   // sabit tek ışık: şarj/derleme maliyeti yok
+muzzleLight.position.set(.25, -.1, -.9); cam.add(muzzleLight);
+let muzzleT = 0, recoilAcc = 0, fovT = 75, dmgPool = 0;
 const resize = () => {
   renderer.setSize(innerWidth, innerHeight);
   cam.aspect = innerWidth / innerHeight;
@@ -22,6 +25,46 @@ resize();
 
 MapGen.build(scene);
 SPIKE.init(scene);
+Minimap.init($('mm'));
+
+// Gökyüzü kubbesi: tek çizim çağrısı; güneş diski gerçek yönlü ışıkla aynı yönde
+const sky = (() => {
+  const W = 1024, H = 512, cv = document.createElement('canvas'); cv.width = W; cv.height = H;
+  const g = cv.getContext('2d'), gr = g.createLinearGradient(0, 0, 0, H);
+  gr.addColorStop(0, '#2c74cc'); gr.addColorStop(.30, '#5aa7ec'); gr.addColorStop(.46, '#a9d8ff'); gr.addColorStop(.5, '#bfe6ff'); gr.addColorStop(.52, '#a8dcff'); gr.addColorStop(1, '#a8dcff');
+  g.fillStyle = gr; g.fillRect(0, 0, W, H);
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;   // sabit tohum: her açılışta aynı bulutlar
+  for (let i = 0; i < 26; i++) {                                                      // yumuşak bulut kümeleri (üst yarıda)
+    const cx = rnd() * W, cy = 70 + rnd() * 140, n = 5 + (rnd() * 5 | 0);
+    for (let j = 0; j < n; j++) {
+      const x = cx + (rnd() - .5) * 90, y = cy + (rnd() - .5) * 14, rad = 18 + rnd() * 30, b = g.createRadialGradient(x, y, 0, x, y, rad);
+      b.addColorStop(0, 'rgba(255,255,255,.55)'); b.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = b; g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+    }
+  }
+  const d = MapGen.sun.position.clone().normalize();
+  const sx = ((Math.atan2(d.z, -d.x) / (Math.PI * 2)) + 1) % 1 * W, sy = Math.acos(d.y) / Math.PI * H;
+  const glow = g.createRadialGradient(sx, sy, 0, sx, sy, 90);
+  glow.addColorStop(0, 'rgba(255,255,235,1)'); glow.addColorStop(.12, 'rgba(255,248,210,.9)'); glow.addColorStop(.3, 'rgba(255,240,190,.28)'); glow.addColorStop(1, 'rgba(255,240,190,0)');
+  g.fillStyle = glow; g.fillRect(sx - 90, sy - 90, 180, 180);
+  const mesh = new THREE.Mesh(new THREE.SphereGeometry(250, 32, 16), new THREE.MeshBasicMaterial({ map: new THREE.CanvasTexture(cv), side: THREE.BackSide, fog: false, depthWrite: false }));
+  mesh.renderOrder = -10; mesh.frustumCulled = false; mesh.raycast = () => {};
+  scene.add(mesh); return mesh;
+})();
+
+const QUALITY = { low: [1, false, 1024], med: [1.5, true, 1024], high: [2, true, 2048] };   // [pikselOranı, gölge, gölge haritası]
+function applyQuality(q) {
+  const Q = QUALITY[q] || QUALITY.med; CFG.quality = QUALITY[q] ? q : 'med';
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, Q[0]));
+  resize();
+  renderer.shadowMap.enabled = Q[1];
+  const sun = MapGen.sun;
+  if (sun) {
+    sun.castShadow = Q[1];
+    if (sun.shadow.mapSize.x !== Q[2]) { sun.shadow.mapSize.set(Q[2], Q[2]); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
+  }
+  scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => { m.needsUpdate = true; }); });
+  document.querySelectorAll('.qbtn').forEach(b => b.classList.toggle('on', b.dataset.q === CFG.quality));
+}
 
 let mode = 'off';
 let playing = false, locked = false, buyOpen = false, escOpen = false, skipLockEsc = false;
@@ -35,8 +78,14 @@ const CFG = {
   chGap: 6,
   chColor: '#00ff00',
   chDot: false,
-  chDyn: true
+  chDyn: true,
+  quality: 'med', fps: false, vol: .75, mute: false
 };
+try { Object.assign(CFG, JSON.parse(localStorage.getItem('br_cfg') || '{}')); } catch (e) { /* depolama kapalı olabilir */ }
+PA.audio.setVolume(CFG.vol); PA.audio.setMuted(CFG.mute);
+function saveCFG() { try { CFG.vol = PA.audio.getVolume(); localStorage.setItem('br_cfg', JSON.stringify(CFG)); } catch (e) {} }
+addEventListener('pagehide', saveCFG);
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveCFG(); });
 
 function applyCrosshair() {
   const ch = $('ch');
@@ -59,10 +108,17 @@ function syncSettings() {
   $('cColor').value = CFG.chColor;
   $('cDot').checked = !!CFG.chDot;
   $('cDyn').checked = !!CFG.chDyn;
+  $('cMute').checked = !!CFG.mute; $('cFps').checked = !!CFG.fps; show('fps', !!CFG.fps);
+  $('rVol').value = Math.round(PA.audio.getVolume() * 100);
+  $('vVol').textContent = Math.round(PA.audio.getVolume() * 100) + '%';
   applyCrosshair();
 }
 
 function initEscMenu() {
+  document.querySelectorAll('.qbtn').forEach(b => { b.onclick = () => applyQuality(b.dataset.q); });
+  $('cFps').onchange = e => { CFG.fps = e.target.checked; show('fps', CFG.fps); };
+  $('rVol').oninput = e => { PA.audio.setVolume(+e.target.value / 100); CFG.vol = +e.target.value / 100; $('vVol').textContent = e.target.value + '%'; };
+  $('cMute').onchange = e => { CFG.mute = e.target.checked; PA.audio.setMuted(CFG.mute); saveCFG(); };
   $('rSens').oninput = e => {
     const v = +e.target.value;
     CFG.sens = v / 1000;
@@ -96,6 +152,7 @@ function initEscMenu() {
   $('bResetSet').onclick = () => {
     CFG.sens = .0022; CFG.chLen = 8; CFG.chThick = 2; CFG.chGap = 6;
     CFG.chColor = '#00ff00'; CFG.chDot = false; CFG.chDyn = true;
+    PA.audio.setVolume(.75); PA.audio.setMuted(false); CFG.mute = false; CFG.fps = false;
     syncSettings();
   };
   $('bSettings').onclick = () => {
@@ -111,6 +168,7 @@ function initEscMenu() {
 }
 initEscMenu();
 syncSettings();
+applyQuality(CFG.quality);
 
 function openEsc() {
   if (!playing || buyOpen || gameOver || escOpen) return;
@@ -208,8 +266,7 @@ function scope(on) {
   P.scoped = on;
   show('scope', on && w.scope);
   vm.visible = !(on && w.scope);
-  cam.fov = on ? (w.scope ? 20 : 55) : 75;
-  cam.updateProjectionMatrix();
+  fovT = on ? (w.scope ? 20 : 55) : 75;                      // döngüde yumuşak geçiş
 }
 
 function addRemote(p) {
@@ -289,6 +346,13 @@ function feed(t) {
   setTimeout(() => d.remove(), 5000);
 }
 
+let dirT = 0;
+function hurtDir(id) {                                           // saldıranın dünyadaki yönü -> ekran dönüşü
+  const rr = remotes[id]; if (!rr || !rr.init) return;
+  const rel = Math.atan2(-(rr.g.position.x - P.pos.x), -(rr.g.position.z - P.pos.z)) - P.yaw;
+  const el = $('dirInd'); el.style.transition = 'none'; el.style.transform = `rotate(${-rel}rad)`; el.style.opacity = 1;
+  clearTimeout(dirT); dirT = setTimeout(() => { el.style.transition = 'opacity .6s ease-out'; el.style.opacity = 0; }, 350);
+}
 function flash() {
   document.body.style.boxShadow = 'inset 0 0 90px #f00';
   setTimeout(() => document.body.style.boxShadow = '', 150);
@@ -393,6 +457,7 @@ function fire() {
   kick = w.melee ? .15 : .06 + w.rec * 2;
   const mf = vm.userData.mf;
   if (mf) { mf.visible = true; setTimeout(() => { mf.visible = false; }, 50); }
+  if (!w.melee && !w.silenced) { muzzleLight.intensity = 2.6; muzzleT = .05; }
 
   if (mode === 'on') {
     cam.getWorldDirection(tmpV);
@@ -400,68 +465,90 @@ function fire() {
   }
   const perTarget = Object.create(null);
   const sp = spreadNow();
+  const live = targets.filter(o => o.userData.root && o.userData.root.visible);   // atış başına bir kez
+  const muzzleW = w.melee ? null : cam.localToWorld(new THREE.Vector3(.25, -.14, -.9));
+  let totDmg = 0, dmgPt = null, anyHead = false;
   for (let i = 0; i < (w.pellets || 1); i++) {
     ray.setFromCamera({ x: (Math.random() - .5) * sp * 2, y: (Math.random() - .5) * sp * 2 }, cam);
     ray.far = w.melee ? 2.2 : 200;
-    const th = ray.intersectObjects(targets.filter(o => o.userData.root && o.userData.root.visible), false)[0];
+    const th = ray.intersectObjects(live, false)[0];
     const wh = ray.intersectObjects(MapGen.meshes, false)[0];
+    if (muzzleW && i < 3) {                                        // kendi mermi izimiz (namludan isabet noktasına)
+      const hitPt = th && (!wh || th.distance < wh.distance) ? th.point : wh ? wh.point : ray.ray.at(80, new THREE.Vector3());
+      tracer(muzzleW, hitPt);
+    }
 
     if (th && (!wh || th.distance < wh.distance)) {
       const mult = th.object.userData.mult;
       const owner = th.object.userData.owner;
       const part = mult === 3 ? 'head' : mult === 1 ? 'body' : 'leg';
       if (mult === 3) PA.audio.head(); else PA.audio.hit();
-      $('hit').style.opacity = 1;
+      $('hit').style.opacity = 1; $('hit').style.borderColor = mult === 3 ? '#ff4655' : '#fff';
       setTimeout(() => $('hit').style.opacity = 0, 80);
 
       if (owner.ref) {
         if (!owner.ref.dead) {
-          owner.ref.hp -= ECON.partDamage(id, part, th.distance);
+          const dm = ECON.partDamage(id, part, th.distance);
+          owner.ref.hp -= dm; totDmg += dm; dmgPt = th.point.clone(); anyHead = anyHead || part === 'head';
           if (owner.ref.hp <= 0) {
             owner.ref.dead = performance.now() + 3000;
-            feed('Hedef indirildi!');
+            feed('Hedef indirildi!'); PA.audio.kill();
           }
         }
       } else if (remotes[owner] && remotes[owner].team !== myTeam && remotes[owner].alive) {
         (perTarget[owner] = perTarget[owner] || []).push([part, th.distance]);
+        totDmg += ECON.partDamage(id, part, th.distance); dmgPt = th.point.clone(); anyHead = anyHead || part === 'head';
       }
     } else if (wh) {
       decal(wh);
     }
   }
+  if (totDmg > 0 && dmgPt) dmgNum(dmgPt, totDmg, anyHead);
   if (mode === 'on') {
     const list = Object.keys(perTarget).map(k => ({ id: k, hits: perTarget[k] }));
     if (list.length) Net.emit('hits', { w: id, list });
   }
 
   if (w.rec) {
-    P.pitch += w.rec * (P.scoped ? .6 : 1) * (keys.ShiftLeft ? .6 : 1);
+    const rp = w.rec * (P.scoped ? .6 : 1) * (keys.ShiftLeft ? .6 : 1);
+    P.pitch += rp; recoilAcc += rp;                              // toparlanma için biriktir
     P.yaw += (Math.random() - .5) * w.rec * 1.2;
   }
   if (a && a.mag === 0 && a.res > 0) reload();
 }
 
+function dmgNum(pt, dmg, head) {                                     // dünyadaki isabet noktasında yükselen sayı
+  const v = pt.clone().project(cam);
+  if (v.z > 1 || dmgPool > 8) return;
+  const el = document.createElement('div'); dmgPool++;
+  el.textContent = Math.round(dmg);
+  el.style.cssText = `position:absolute;left:${(v.x * .5 + .5) * innerWidth}px;top:${(-v.y * .5 + .5) * innerHeight}px;` +
+    `color:${head ? '#ff4655' : '#fff'};font-size:${head ? 26 : 20}px;font-weight:800;text-shadow:0 0 4px #000;` +
+    'transition:transform .7s ease-out,opacity .7s ease-in;transform:translate(-50%,-50%);pointer-events:none';
+  $('hud').appendChild(el);
+  requestAnimationFrame(() => { el.style.transform = `translate(${(Math.random() - .5) * 40}px,-70px)`; el.style.opacity = 0; });
+  setTimeout(() => { el.remove(); dmgPool--; }, 720);
+}
+const DECAL_GEO = new THREE.CircleGeometry(.05, 8), DECAL_MAT = new THREE.MeshBasicMaterial({ color: 0x000000 });
+const SPARK_GEO = new THREE.BoxGeometry(.02, .02, .02), SPARK_MAT = new THREE.MeshBasicMaterial({ color: 0xffcc44 });
+let decalCount = 0;
 function decal(h) {
   const n = h.face.normal.clone().transformDirection(h.object.matrixWorld);
-  const d = new THREE.Mesh(
-    new THREE.CircleGeometry(.05, 8),
-    new THREE.MeshBasicMaterial({ color: 0x000000 })
-  );
-  d.position.copy(h.point).addScaledVector(n, .01);
-  d.lookAt(h.point.clone().add(n));
-  scene.add(d);
-  fx.push({ m: d, t: 20 });
+  if (decalCount < 80) {                                            // sınırsız kurşun izi birikmesin
+    const d = new THREE.Mesh(DECAL_GEO, DECAL_MAT);
+    d.position.copy(h.point).addScaledVector(n, .01);
+    d.lookAt(h.point.clone().add(n));
+    scene.add(d); decalCount++;
+    fx.push({ m: d, t: 20, shared: true, decal: true });
+  }
   for (let i = 0; i < 3; i++) {
-    const s = new THREE.Mesh(
-      new THREE.BoxGeometry(.02, .02, .02),
-      new THREE.MeshBasicMaterial({ color: 0xffcc44 })
-    );
+    const s = new THREE.Mesh(SPARK_GEO, SPARK_MAT);
     s.position.copy(h.point);
     s.userData.v = n.clone().add(
       new THREE.Vector3(Math.random() - .5, Math.random() - .5, Math.random() - .5)
     ).multiplyScalar(3);
     scene.add(s);
-    fx.push({ m: s, t: .4, spark: true });
+    fx.push({ m: s, t: .4, spark: true, shared: true });
   }
 }
 
@@ -626,11 +713,14 @@ function updateAbilityHUD() {
       busy = left > 0 || (c != null && c <= 0);
       cd = left > 0 ? String(Math.ceil(left)) : '';
     }
+    el.classList.toggle('ready', slot === 'X' && !!sn && sn.pts >= sn.cost);
     setTxt(el.querySelector('.ab-name'), name);
     setTxt(el.querySelector('.ab-cd'), cd);
     el.classList.toggle('on-cd', busy);
   });
   setTxt($('an'), agent.name);
+  const hex = '#' + agent.accentColor.toString(16).padStart(6, '0');
+  if ($('abilities').dataset.ac !== hex) { $('abilities').dataset.ac = hex; $('abilities').style.setProperty('--ac', hex); }
 }
 
 function buildBuy() {
@@ -705,6 +795,9 @@ function hud() {
   $('hp').textContent = Math.max(0, Math.min(100, Math.round(P.hp)));
   $('ar').textContent = Math.max(0, Math.round(P.armor));
   $('cr').textContent = mode === 'off' ? '∞' : P.credits;
+  $('hpb').style.width = Math.max(0, Math.min(100, P.hp)) + '%';
+  $('arb').style.width = Math.max(0, Math.min(100, P.armor * 2)) + '%';
+  $('vig').style.opacity = P.alive && P.hp < 35 ? ((1 - P.hp / 35) * .85).toFixed(2) : 0;
   $('wn').textContent = w.n + (reloading ? ' (yenileniyor)' : '');
   $('am').textContent = a ? `${a.mag} / ${a.res}` : '';
   $('rn').textContent = `${round} / ${ECON.ROUNDS}`;
@@ -755,7 +848,7 @@ function start() {
 }
 
 function spawn() {
-  reloading = 0;
+  reloading = 0; recoilAcc = 0;
   const sp = MapGen.spawn(myTeam, P.idx || 0);
   P.pos.set(sp.x, 0, sp.z);
   P.yaw = sp.yaw;
@@ -883,7 +976,7 @@ const NET = () => {
   });
   s.on('hp', d => {
     if (d.id === myId) {
-      if (d.hp < P.hp || d.armor < P.armor) { PA.audio.hurt(); flash(); }
+      if (d.hp < P.hp || d.armor < P.armor) { PA.audio.hurt(); flash(); if (d.by) hurtDir(d.by); }
       P.hp = d.hp; P.armor = d.armor;
     } else if (remotes[d.id]) remotes[d.id].hp = d.hp;
   });
@@ -893,6 +986,7 @@ const NET = () => {
     feed((d.killer ? nm2(d.killer) : 'Spike') + '  ✕  ' + nm2(d.id) + (d.head ? '  ☠' : ''));
     const me = d.players.find(p => p.id === myId);
     if (me) { P.k = me.k; P.d = me.d; }
+    if (d.killer === myId && d.id !== myId) PA.audio.kill();
     if (d.id === myId) { P.hp = 0; if (!P.nde) P.alive = false; $('msg').textContent = 'ÖLDÜN'; }
     else if (remotes[d.id]) remotes[d.id].alive = false;
     if (d.killer === myId && P.bladeT > 0) P.ammo.blade = { mag: WEAPONS.blade.mag, res: 0 };
@@ -924,6 +1018,7 @@ const NET = () => {
   s.on('shot', d => {
     const r = remotes[d.id];
     if (!r || !WEAPONS[d.w]) return;
+    r.fireT = 1;
     const dist = Math.hypot(d.x - P.pos.x, d.z - P.pos.z);
     PA.audio.shot(d.w, Math.max(.08, 1 - dist / 45));
     if (!WEAPONS[d.w].melee) {
@@ -950,6 +1045,22 @@ const NET = () => {
   s.on('plantCancel', d => { if (d.id === myId && plantState.type === 'plant') { plantState.active = false; $('msg').textContent = ''; } });
   s.on('defuseCancel', d => { if (d.id === myId && plantState.type === 'defuse') { plantState.active = false; $('msg').textContent = ''; } });
   s.on('left', id => removeRemote(id));
+  s.on('disconnect', () => {                                   // oda kaybolur: donmak yerine anlaşılır bitiş ekranı
+    if (playing && !gameOver) {
+      gameOver = true; mouseDown = false; cancelPlantOrDefuse();
+      $('et').textContent = 'BAĞLANTI KOPTU';
+      $('es').textContent = 'Sunucuyla bağlantı kesildi.\nMenüye dönüp odaya tekrar katılabilirsin.';
+      if (document.pointerLockElement) { skipLockEsc = true; document.exitPointerLock(); }
+      show('end');
+    } else { $('err').textContent = 'Bağlantı koptu'; $('lerr').textContent = 'Bağlantı koptu'; }
+  });
+  s.on('plantStart', d => { if (d.id !== myId) remoteProg = { id: d.id, type: 'plant', p: 0 }; });
+  s.on('defuseStart', d => { if (d.id !== myId) remoteProg = { id: d.id, type: 'defuse', p: d.p || 0 }; });
+  s.on('plantProgress', d => { if (remoteProg && d.id === remoteProg.id && remoteProg.type === 'plant') remoteProg.p = d.p; });
+  s.on('defuseProgress', d => { if (remoteProg && d.id === remoteProg.id && remoteProg.type === 'defuse') remoteProg.p = d.p; });
+  ['plantCancel', 'defuseCancel', 'spikePlanted', 'spikeDefused', 'spikeExploded', 'round'].forEach(ev => s.on(ev, () => { remoteProg = null; }));
+  setInterval(() => { const t0 = performance.now(); s.emit('ping2', 0, () => { pingMs = Math.round(performance.now() - t0); }); }, 2000);
+  s.on('connect_error', () => { $('err').textContent = 'Sunucuya ulaşılamıyor'; });
   s._nm = nm;
   return s;
 };
@@ -985,7 +1096,9 @@ if (lobbyAgents) {
   AGENT_IDS.forEach(a => {
     const b = document.createElement('button');
     b.dataset.a = a;
-    b.textContent = AGENTS[a].name;
+    const A = AGENTS[a], hex = '#' + A.accentColor.toString(16).padStart(6, '0');
+    b.innerHTML = `<b>${esc(A.name)}</b><small>${esc(A.role)}</small>`;
+    b.title = A.desc; b.style.setProperty('--ac', hex);
     if (a === 'jett') b.classList.add('active');
     lobbyAgents.appendChild(b);
   });
@@ -1029,6 +1142,7 @@ addEventListener('keyup', e => {
 });
 
 let plantState = { active: false, progress: 0, type: null };
+let remoteProg = null;                                   // başka oyuncunun kurma/çözme ilerlemesi {id,type,p}
 function tryPlantOrDefuse() {
   if (!P.alive || escOpen) return;
   if (mode === 'on' && phase !== 'live') return;
@@ -1053,15 +1167,22 @@ function cancelPlantOrDefuse() {
   plantState.progress = 0;
 }
 function updatePlant(dt) {
-  if (!plantState.active) return;
+  if (!plantState.active) {
+    const rr = remoteProg && remotes[remoteProg.id];
+    if (rr) SPIKE.setProgress(remoteProg.type, remoteProg.p, remoteProg.type === 'defuse' && SPIKE.obj ? SPIKE.obj.position : rr.g.position);
+    else SPIKE.clearProgress();
+    return;
+  }
   plantState.progress += dt;
   if (plantState.type === 'plant') {
+    SPIKE.setProgress('plant', plantState.progress / ECON.PLANT_TIME, P.pos);
     $('msg').textContent = `SPIKE KURULUYOR ${Math.min(100, Math.floor(plantState.progress / ECON.PLANT_TIME * 100))}%`;
     if (plantState.progress >= ECON.PLANT_TIME) {
       if (mode === 'off') SPIKE.plant(P.pos.clone(), plantState.site);
       plantState.active = false;
     }
   } else if (plantState.type === 'defuse') {
+    SPIKE.setProgress('defuse', plantState.progress / ECON.DEFUSE_TIME, SPIKE.obj ? SPIKE.obj.position : P.pos);
     $('msg').textContent = `ÇÖZÜLÜYOR ${Math.min(100, Math.floor(plantState.progress / ECON.DEFUSE_TIME * 100))}%`;
     if (plantState.progress >= ECON.DEFUSE_TIME) {
       if (mode === 'off') SPIKE.reset();
@@ -1102,12 +1223,21 @@ function spectate(dt) {
     if (!r.init) continue;
     r.g.position.lerp(r.tp, k);
     r.g.rotation.y = r.yaw;
-    PA.animateAgent(r.g, dt, animSt(!r.alive ? 'dead' : r.g.position.distanceTo(r.tp) > .1 ? 'walk' : 'idle', r.pitch));
+    const walking = r.alive && r.g.position.distanceTo(r.tp) > .1;
+    const ast = animSt(!r.alive ? 'dead' : walking ? 'walk' : 'idle', r.pitch);
+    r.fireT = Math.max(0, (r.fireT || 0) - dt * 8); ast.fire = r.fireT;            // atış sonrası kısa namlu alevi
+    if (walking && (r.stepT = (r.stepT || 0) - dt) <= 0) {                          // mesafeye göre kısılan adım sesi
+      r.stepT = .42;
+      const dd = Math.hypot(r.g.position.x - P.pos.x, r.g.position.z - P.pos.z);
+      if (dd < 28) PA.audio.step(Math.max(.05, 1 - dd / 28) * .7);
+    }
+    PA.animateAgent(r.g, dt, ast);
   }
   if (vm) vm.visible = P.alive && !(P.scoped && WEAPONS[P.wid].scope);
 }
 
-let last = performance.now(), netT = 0;
+let last = performance.now(), netT = 0, mmT = 0, fpsN = 0, fpsT = performance.now();
+let pingMs = null;
 (function loop(now) {
   requestAnimationFrame(loop);
   const dt = Math.min(.05, (now - last) / 1000);
@@ -1126,6 +1256,14 @@ let last = performance.now(), netT = 0;
     updAbFx(dt);
     if (P.bladeT > 0 && (P.bladeT -= dt) <= 0) equip(P.primary || P.side);
 
+    if (muzzleT > 0 && (muzzleT -= dt) <= 0) muzzleLight.intensity = 0;
+    if (recoilAcc > 0 && now / 1000 - lastShot > .14) {            // ateş kesilince nişan yumuşakça iner
+      const rd = recoilAcc * (1 - Math.exp(-dt * 5)); P.pitch -= rd; recoilAcc -= rd;
+    }
+    if (cam.fov !== fovT) {
+      cam.fov = Math.abs(cam.fov - fovT) < .1 ? fovT : cam.fov + (fovT - cam.fov) * (1 - Math.exp(-dt * 18));
+      cam.updateProjectionMatrix();
+    }
     kick *= Math.pow(.001, dt);
     if (vm) {
       vm.position.z = -.5 + kick;
@@ -1136,7 +1274,12 @@ let last = performance.now(), netT = 0;
       const f = fx[i];
       f.t -= dt;
       if (f.spark) f.m.position.addScaledVector(f.m.userData.v, dt);
-      if (f.t <= 0) { scene.remove(f.m); if (f.m.geometry) f.m.geometry.dispose(); if (f.m.material) f.m.material.dispose(); fx.splice(i, 1); }
+      if (f.t <= 0) {
+        scene.remove(f.m);
+        if (!f.shared) { if (f.m.geometry) f.m.geometry.dispose(); if (f.m.material) f.m.material.dispose(); }
+        if (f.decal) decalCount--;
+        fx.splice(i, 1);
+      }
     }
 
     if (mode === 'on') {
@@ -1149,6 +1292,23 @@ let last = performance.now(), netT = 0;
 
     hud();
     spectate(dt);
+    sky.position.copy(cam.position);
+    mmT += dt;
+    if (mmT > .05) {                                              // mini harita ~20 Hz
+      mmT = 0;
+      Minimap.draw({
+        x: P.pos.x, z: P.pos.z, yaw: P.yaw,
+        allies: Object.values(remotes).filter(r => r.team === myTeam && r.alive && r.init).map(r => ({ x: r.g.position.x, z: r.g.position.z })),
+        enemies: mode === 'off' ? bots.filter(b => !b.dead).map(b => ({ x: b.g.position.x, z: b.g.position.z })) : [],
+        spike: SPIKE.planted && SPIKE.obj ? { x: SPIKE.obj.position.x, z: SPIKE.obj.position.z } : null
+      });
+    }
+    fpsN++;
+    if (CFG.fps && now - fpsT > 500) {
+      const i = renderer.info;
+      $('fps').textContent = `${Math.round(fpsN * 1000 / (now - fpsT))} FPS · ${i.render.calls} çizim · ${(i.render.triangles / 1000).toFixed(0)}k üçgen · ${i.memory.geometries} geo${mode !== 'off' && pingMs != null ? ' · ' + pingMs + ' ms' : ''}`;
+      fpsN = 0; fpsT = now;
+    }
   }
   renderer.render(scene, cam);
 })(performance.now());
