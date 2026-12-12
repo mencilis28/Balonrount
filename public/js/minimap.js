@@ -2,7 +2,7 @@
    minimap.js — Dönen mini harita (oyuncu hep yukarı bakar)
    Statik katman (duvarlar, rampalar, site'lar) bir kez çizilir; her karede yalnızca
    döndürülüp kırpılarak çizilir. Dışa açık API: Minimap.init(canvas), Minimap.draw(state)
-   state = { x, z, yaw, allies:[{x,z}], enemies:[{x,z}], spike:{x,z}|null }
+   state = { x, z, yaw, allies:[{x,z}], enemies:[{x,z}], spike:{x,z}|null, drop:{x,z}|null }
    ===================================================================== */
 const Minimap = {
   size: 170, range: 34, cv: null, cx: null, bg: null, S: 4, b: null,
@@ -51,6 +51,7 @@ const Minimap = {
     (st.allies || []).forEach(p => dot(p, '#4fe08a', 4));
     (st.enemies || []).forEach(p => dot(p, '#ff4655', 4));
     if (st.spike) { const [x, y] = toScreen(st.spike); c.fillStyle = '#ffd23f'; c.fillRect(x - 4, y - 4, 8, 8); }
+    if (st.drop) { const [x, y] = toScreen(st.drop); c.save(); c.translate(x, y); c.rotate(Math.PI / 4); c.fillStyle = '#ffd23f'; c.fillRect(-4, -4, 8, 8); c.strokeStyle = '#000'; c.lineWidth = 1; c.strokeRect(-4, -4, 8, 8); c.restore(); }   // yere düşen Spike (yalnızca saldıran takım)
     // oyuncu oku (merkez, hep yukarı) + görüş konisi
     c.fillStyle = 'rgba(255,255,255,.12)'; c.beginPath(); c.moveTo(h, h); c.arc(h, h, h - 4, -Math.PI / 2 - .6, -Math.PI / 2 + .6); c.closePath(); c.fill();
     c.fillStyle = '#fff'; c.beginPath(); c.moveTo(h, h - 7); c.lineTo(h + 5, h + 5); c.lineTo(h, h + 2); c.lineTo(h - 5, h + 5); c.closePath(); c.fill();

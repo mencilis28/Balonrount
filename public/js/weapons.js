@@ -42,7 +42,9 @@
     odin:     mk('Odin', 3200, 'Ağır Makineli', 'mg', { dmg: 38, hd: 95, rate: .06, mag: 100, res: 200, auto: true, spread: .02, rec: .011, recH: .01, spd: .92, reload: 5 }),
     // ---- Yakın dövüş / gizli ----
     knife:    mk('Bıçak', 0, '', 'melee', { dmg: 50, hd: 50, rate: .5, mag: 0, res: 0, spread: 0, rec: 0, spd: 1.18, melee: true, range: 2.4 }),
-    blade:    mk('Blade Storm', 0, '', 'blade', { dmg: 50, hd: 150, rate: .12, mag: 5, res: 0, spread: .0005, rec: .004, spd: 1, hidden: true })
+    blade:    mk('Blade Storm', 0, '', 'blade', { dmg: 50, hd: 150, rate: .12, mag: 5, res: 0, spread: .0005, rec: .004, spd: 1, hidden: true }),
+    // Spike: ateş etmeyen "eşya" — 4 tuşuyla ele alınır; sunucuda yalnızca konum paketindeki silah kimliği olarak geçerlidir
+    spike:    mk('Spike', 0, '', 'spike', { dmg: 0, hd: 0, rate: .5, mag: 0, res: 0, spread: 0, rec: 0, spd: .98, hidden: true, noFire: true })
   };
 
   const SHIELDS = {

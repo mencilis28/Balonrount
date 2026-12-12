@@ -118,7 +118,6 @@ input{padding:11px;background:#1f2933;border:1px solid #ff4655;color:#fff;text-a
 
 #mm{position:absolute;left:16px;top:16px;width:170px;height:170px;border-radius:50%;background:#0008}
 #vig{position:absolute;inset:0;pointer-events:none;opacity:0;background:radial-gradient(ellipse at center,transparent 50%,#c4001d 135%);transition:opacity .25s}
-#fps{position:absolute;right:16px;top:8px;font-size:12px;font-weight:400;opacity:.85;text-shadow:0 0 3px #000}
 .bars{display:flex;flex-direction:column;gap:3px;margin-top:6px;width:200px}
 .bars i{display:block;height:6px;background:#ff4655;width:100%;transition:width .15s}
 #arb{background:#4fc3f7}
@@ -126,3 +125,48 @@ input{padding:11px;background:#1f2933;border:1px solid #ff4655;color:#fff;text-a
 .qrow{display:flex;gap:6px}.qrow button{flex:1;padding:8px 4px;font-size:11px;letter-spacing:1px}.qrow button.on{background:#ff4655;border-color:#ff4655}
 #dirInd{position:absolute;left:50%;top:50%;width:0;height:0;opacity:0;transition:opacity .5s ease-out;pointer-events:none}
 #dirInd i{position:absolute;left:-55px;top:-170px;width:110px;height:16px;border-radius:50% 50% 0 0/100% 100% 0 0;background:linear-gradient(#ff2a3acc,transparent);filter:blur(1px)}
+
+/* ---- FPS rozeti: her ekranda görünür, okunaklı, renk kodlu ---- */
+#fps{position:fixed;right:12px;top:8px;z-index:30;pointer-events:none;font:700 13px/1.35 Consolas,Menlo,monospace;
+  background:#0b121bcc;border:1px solid #ffffff22;border-left:3px solid var(--fc,#4fe08a);padding:4px 9px;text-align:right;white-space:pre;text-shadow:0 0 3px #000}
+#fps b{color:var(--fc,#4fe08a);font-size:16px}
+#fps small{font-weight:400;opacity:.75;font-size:11px}
+
+/* ---- Ana menü: oda kur + sunucu tarayıcısı ---- */
+#menu{overflow-y:auto;padding:16px}
+.mcols{display:flex;gap:18px;align-items:stretch;justify-content:center;flex-wrap:wrap;width:min(900px,100%)}
+.mcol{flex:1 1 300px;display:flex;flex-direction:column;gap:9px;background:#131d28;border:1px solid #ff465544;padding:14px 16px}
+.mcol h3{font-size:13px;letter-spacing:2px;color:#cbd5e1;display:flex;align-items:center;gap:8px}
+.mcol h3 button{margin-left:auto;padding:3px 10px;font-size:14px;letter-spacing:0}
+.mcol input{text-align:left}
+.mcol .row input{flex:1;min-width:0}
+#srvCount{color:#ff4655;font-size:12px}
+.srv{flex:1.4 1 360px}
+#srvList{display:flex;flex-direction:column;gap:6px;min-height:150px;max-height:260px;overflow-y:auto;padding-right:2px}
+.srv-empty{opacity:.6;font-size:13px;padding:30px 0;text-align:center}
+.srv-row{display:flex;align-items:center;gap:10px;background:#1f2933;border-left:3px solid #475569;padding:7px 10px;font-size:13px}
+.srv-row.lock{border-left-color:#ffb347}
+.srv-row .sn{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:700}
+.srv-row .sn small{display:block;font-weight:400;opacity:.55;font-size:10px;letter-spacing:1px}
+.srv-row .pc{font-variant-numeric:tabular-nums;opacity:.9}
+.srv-row .st{font-size:10px;letter-spacing:1px;padding:2px 6px;background:#16361f;color:#4fe08a}
+.srv-row .st.pl{background:#3a2a10;color:#ffb347}
+.srv-row button{padding:6px 14px;font-size:11px}
+#lobby h2 small{font-size:14px;letter-spacing:1px;opacity:.8}
+#lobby h2{text-align:center}
+
+/* ---- Şifre penceresi ---- */
+#pwModal{position:fixed;inset:0;background:#090f16dc;display:flex;align-items:center;justify-content:center;z-index:40}
+#pwModal .esc-panel{gap:10px}
+#pwTitle{font-size:13px;text-align:center;opacity:.85}
+#pwErr{color:#ff4655;font-size:12px;min-height:14px;text-align:center}
+#pwModal .row button{flex:1}
+
+/* ---- Spike HUD ---- */
+#spikeInfo{position:absolute;left:50%;bottom:112px;transform:translateX(-50%);background:#0f1923cc;border:1px solid #ffd23f;color:#ffd23f;padding:5px 16px;font-size:14px;letter-spacing:1px;white-space:nowrap}
+#spikeInfo.mine{border-color:#ff4655;color:#ff4655;animation:pulse 1.4s infinite}
+
+/* ---- Ayarlar paneli: uzun içerik kaydırılır ---- */
+.esc-panel{max-height:92vh;overflow-y:auto}
+.qrow button.on{background:#ff4655;border-color:#ff4655}
+#menu{justify-content:flex-start}#menu>:first-child{margin-top:auto}#menu>:last-child{margin-bottom:auto}

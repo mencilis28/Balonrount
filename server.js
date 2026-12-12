@@ -6,6 +6,7 @@
 const express = require('express');
 const http = require('http');
 const path = require('path');
+const crypto = require('crypto');
 const { Server } = require('socket.io');
 const { WEAPONS, ECON, hasOwn } = require('./public/js/weapons.js');
 const { AGENTS, AGENT_IDS, AbilityState, ABIL } = require('./public/js/agents.js');
@@ -19,10 +20,16 @@ const rooms = Object.create(null);          // 'constructor' gibi anahtarlar oda
 const dict = () => Object.create(null);
 const rt = r => Math.max(0, Math.round(r.t * 10) / 10);   // 18.999999 gibi kayan nokta artıklarını istemciye gönderme
 const cleanName = n => String(n == null ? '' : n).replace(/[<>&"'`\\]/g, '').trim().slice(0, 14) || 'Oyuncu';
+const cleanText = (n, max, def = '') => String(n == null ? '' : n).replace(/[\u0000-\u001f<>&"'`\\]/g, '').replace(/\s+/g, ' ').trim().slice(0, max) || def;
+const SCRYPT = { N: 4096, r: 8, p: 1 };
+const makePw = pw => { const salt = crypto.randomBytes(16); return { salt, hash: crypto.scryptSync(pw, salt, 32, SCRYPT) }; };
+const okPw = (room, pw) => !room.pw || crypto.timingSafeEqual(crypto.scryptSync(String(pw == null ? '' : pw).slice(0, 24), room.pw.salt, 32, SCRYPT), room.pw.hash);
+const MAX_PLAYERS = 10, MAX_ROOMS = 100;
 const DT = .1;
 const now = () => Date.now() / 1000;
 const num = (v, d = 0) => (Number.isFinite(+v) ? +v : d);
 const emit = (r, ev, data) => io.to(r.code).emit(ev, data);
+const toTeam = (r, team, ev, data) => Object.values(r.players).forEach(p => { if (p.team === team) io.to(p.id).emit(ev, data); });
 const toP = (p, ev, data) => io.to(p.id).emit(ev, data);
 const players = r => Object.values(r.players);
 const aliveCount = (r, t) => players(r).filter(p => p.team === t && (p.hp > 0 || (p.nde && p.nde.until > now()))).length;
@@ -32,6 +39,25 @@ const list = r => players(r).map(p => ({
   id: p.id, name: p.name, team: p.team, ready: p.ready, agent: p.agent, hp: Math.round(p.hp), armor: Math.round(p.armor),
   k: p.k, d: p.d, credits: p.credits, alive: p.hp > 0 || !!(p.nde && p.nde.until > now())
 }));
+
+/* ------------------- Sunucu tarayıcısı (aktif oda listesi) ------------------- */
+// Şifre / hash asla istemciye gönderilmez; yalnızca 'locked' bilgisi gider.
+function publicRooms() {
+  return Object.values(rooms).filter(r => !r.over && r.phase !== 'matchEnd').sort((a, b) => a.created - b.created).map(r => ({
+    code: r.code, name: r.name, locked: !!r.pw, count: Object.keys(r.players).length, max: MAX_PLAYERS,
+    state: r.started ? 'playing' : 'lobby', round: r.round, rounds: ECON.ROUNDS, scores: r.scores
+  }));
+}
+let roomsTimer = null;
+function scheduleRooms() {                       // değişiklikleri 150 ms'de bir toplu yayınla
+  if (roomsTimer) return;
+  roomsTimer = setTimeout(() => { roomsTimer = null; io.to('browser').emit('rooms', publicRooms()); }, 150);
+}
+function removeRoom(r) {
+  r.over = true; clearInterval(r.iv);
+  if (rooms[r.code] === r) delete rooms[r.code];
+  scheduleRooms();
+}
 
 /* ------------------- Ekonomi: tek otorite ------------------- */
 const inv = p => ({ credits: p.credits, primary: p.primary, side: p.side, armor: Math.round(p.armor) });
@@ -43,7 +69,28 @@ function credit(p, amt) {
 }
 
 /* ------------------- Raunt akışı ------------------- */
-function newSpike() { return { planted: false, timer: 0, x: 0, y: 0, z: 0, site: null, planter: null }; }
+function newSpike() { return { planted: false, timer: 0, x: 0, y: 0, z: 0, site: null, planter: null, carrier: null, drop: null }; }
+
+// Spike yalnızca saldıran takımda (A) TEK oyuncuda bulunur; taşıyıcı ölürse/ayrılırsa yere düşer, takım arkadaşı alır.
+function assignSpike(r, exceptId) {
+  const c = players(r).filter(p => p.team === 'A' && p.hp > 0 && p.id !== exceptId);
+  const p = c.length ? c[Math.floor(Math.random() * c.length)] : null;
+  r.spike.carrier = p ? p.id : null; r.spike.drop = null;
+  return p;
+}
+function dropSpike(r, p) {
+  const sp = r.spike;
+  if (!sp || sp.planted || sp.carrier !== p.id) return;
+  sp.carrier = null; sp.drop = { x: p.x, y: p.y, z: p.z };
+  toTeam(r, 'A', 'spikeDrop', { id: p.id, x: p.x, y: p.y, z: p.z });        // taşıyıcı/konum bilgisi yalnızca saldıran takıma gider
+}
+function pickupSpike(r, p) {
+  r.spike.carrier = p.id; r.spike.drop = null;
+  toTeam(r, 'A', 'spikeCarrier', { id: p.id });
+}
+// Herkese giden Spike görünümü: taşıyıcı/düşme bilgisi YOK (düşman takıma sızmasın)
+const spikePub = r => { const s = r.spike; return { planted: s.planted, timer: s.timer, x: s.x, y: s.y, z: s.z, site: s.site, planter: s.planter }; };
+const sendSpikeState = r => toTeam(r, 'A', 'spikeState', { carrier: r.spike.carrier, drop: r.spike.drop });
 
 function startRound(r) {
   if (r.over) return;
@@ -57,7 +104,10 @@ function startRound(r) {
     p.survived = false; p.hp = 100; p.nde = null; p.st = {}; p.planting = false; p.defusing = false; p.free = true;
     p.ab.resetRound();
   });
+  assignSpike(r);
   emit(r, 'round', { round: r.round, scores: r.scores, phase: 'buy', t: r.t, players: list(r) });
+  sendSpikeState(r);
+  scheduleRooms();
   players(r).forEach(p => { sendInv(p); sendAb(p); });
 }
 
@@ -67,7 +117,8 @@ function endMatch(r) {
   r.phase = 'matchEnd';
   const winner = r.scores.A > r.scores.B ? 'A' : r.scores.B > r.scores.A ? 'B' : '-';
   emit(r, 'matchEnd', { winner, scores: r.scores, players: list(r) });
-  setTimeout(() => { delete rooms[r.code]; }, 60000);
+  scheduleRooms();
+  setTimeout(() => removeRoom(r), 60000);
 }
 
 function endRound(r, winner, reason) {
@@ -83,6 +134,7 @@ function endRound(r, winner, reason) {
     p.credits = Math.min(ECON.MAX_CREDITS, p.credits + (p.team === winner ? ECON.WIN : ECON.lossReward(r.loss[p.team])));
   });
   emit(r, 'roundEnd', { winner, reason, scores: r.scores, round: r.round, players: list(r) });
+  scheduleRooms();
   players(r).forEach(p => { sendInv(p); sendAb(p); });
   const done = r.round >= ECON.ROUNDS || (ECON.EARLY_CLINCH && (r.scores.A > ECON.ROUNDS / 2 || r.scores.B > ECON.ROUNDS / 2));
   if (done) setTimeout(() => endMatch(r), ECON.ROUND_END_TIME * 800);
@@ -137,6 +189,7 @@ function onDeath(r, t, killer, meta) {
     });
   } else k = null;
   t.hp = 0;
+  dropSpike(r, t);                                   // taşıyıcı öldü: Spike ölüm noktasına düşer
   emit(r, 'kill', { id: t.id, killer: k ? k.id : null, w: meta.w || null, head: !!meta.head, players: list(r) });
   // Clove — Not Dead Yet
   if (t.agent === 'clove' && t.st.ndeArmed) {
@@ -159,12 +212,12 @@ function tick(r) {
   const t = now();
   if (r.phase === 'buy') {
     r.t -= DT;
-    if (r.t <= 0) { r.phase = 'live'; r.t = ECON.LIVE_TIME; emit(r, 'tick', { phase: 'live', t: rt(r), spike: r.spike }); }
+    if (r.t <= 0) { r.phase = 'live'; r.t = ECON.LIVE_TIME; emit(r, 'tick', { phase: 'live', t: rt(r), spike: spikePub(r) }); }
   } else if (r.phase === 'live') {
     liveTick(r, t);
   }
   players(r).forEach(p => p.ab.tick(DT));
-  if (++r.n % 10 === 0 && r.phase !== 'roundEnd') emit(r, 'tick', { phase: r.phase, t: rt(r), spike: r.spike });
+  if (++r.n % 10 === 0 && r.phase !== 'roundEnd') { emit(r, 'tick', { phase: r.phase, t: rt(r), spike: spikePub(r) }); sendSpikeState(r); }
   flush(r);
 }
 
@@ -184,17 +237,24 @@ function liveTick(r, t) {
     if (r.t <= 0) { endRound(r, 'B', 'time'); return; }
   }
 
+  // --- Düşen Spike'ı takım arkadaşı alır (yürüyerek) ---
+  if (!sp.planted && sp.drop) {
+    const d = sp.drop;
+    const pk = players(r).find(p => p.team === 'A' && p.hp > 0 && Math.hypot(p.x - d.x, p.z - d.z) <= 1.6 && Math.abs(p.y - d.y) < 2.2);
+    if (pk) pickupSpike(r, pk);
+  }
+
   // --- Spike kurma ---
   if (r.plant) {
     const p = r.players[r.plant.id];
-    if (!p || p.hp <= 0 || !p.planting || Math.hypot(p.x - r.plant.x, p.z - r.plant.z) > 1.8) {
+    if (!p || p.hp <= 0 || !p.planting || sp.carrier !== p.id || Math.hypot(p.x - r.plant.x, p.z - r.plant.z) > 1.8) {
       emit(r, 'plantCancel', { id: r.plant.id }); if (p) p.planting = false; r.plant = null;
     } else {
       r.plant.prog += DT;
       emit(r, 'plantProgress', { id: p.id, p: Math.min(1, r.plant.prog / ECON.PLANT_TIME) });
       if (r.plant.prog >= ECON.PLANT_TIME) {
         p.planting = false;
-        r.spike = { planted: true, timer: ECON.SPIKE_TIME, x: r.plant.x, y: r.plant.y, z: r.plant.z, site: r.plant.site, planter: p.id };
+        r.spike = { planted: true, timer: ECON.SPIKE_TIME, x: r.plant.x, y: r.plant.y, z: r.plant.z, site: r.plant.site, planter: p.id, carrier: null, drop: null };
         r.plant = null;
         credit(p, ECON.PLANT);
         emit(r, 'spikePlanted', r.spike);
@@ -393,37 +453,89 @@ io.on('connection', s => {
   let r = null;
   // Her olay işleyicisi try/catch içinde: bozuk bir paket süreci çökertmez
   const on = (ev, fn) => s.on(ev, (...a) => { try { fn(...a); } catch (e) { console.error('[' + ev + '] hata:', e); } });
+  const pwTry = { n: 0, until: 0 };                       // yanlış şifre denemelerini sınırla (kaba kuvvet engeli)
 
-  const join = (code, name) => {
-    if (r) return s.emit('err', 'Zaten bir odadasın');
-    if (!/^\d{5}$/.test(String(code))) return s.emit('err', 'Oda kodu 5 haneli olmalı');
-    const room = rooms[code];
-    if (!room) return s.emit('err', 'Oda bulunamadı');
-    if (room.started) return s.emit('err', 'Maç başlamış');
-    if (Object.keys(room.players).length >= 10) return s.emit('err', 'Oda dolu');
+  // Sunucu tarayıcısı: menüdeki herkes aktif oda listesini canlı alır
+  s.join('browser');
+  s.emit('rooms', publicRooms());
+  on('rooms:list', () => s.emit('rooms', publicRooms()));
+
+  const enter = (room, name) => {
     r = room;
-    s.join(code);
+    s.leave('browser'); s.join(room.code);
     r.players[s.id] = {
       id: s.id, name: cleanName(name), team: 'A', ready: false, agent: 'jett',
       hp: 100, armor: 0, credits: ECON.START_CREDITS, primary: null, side: 'classic', k: 0, d: 0,
       x: 0, y: 0, z: 0, yaw: 0, free: true, lastT: 0, survived: false, nde: null, st: {}, last: {}, planting: false, defusing: false,
       ab: new AbilityState('jett'), deathPos: null
     };
-    s.emit('joined', { code, id: s.id });
+    s.emit('joined', { code: room.code, id: s.id, name: room.name, locked: !!room.pw });
     emit(r, 'lobby', list(r));
+    scheduleRooms();
   };
 
-  on('create', n => {
+  const fail = (reason, code, msg) => { s.emit('joinFail', { reason, code }); if (msg) s.emit('err', msg); };
+
+  const join = (code, name, pw) => {
     if (r) return s.emit('err', 'Zaten bir odadasın');
+    code = String(code);
+    if (!/^\d{5}$/.test(code)) return s.emit('err', 'Oda kodu 5 haneli olmalı');
+    const room = rooms[code];
+    if (!room || room.over) return fail('notfound', code, 'Oda bulunamadı');
+    if (room.started) return fail('started', code, 'Maç başlamış');
+    if (Object.keys(room.players).length >= MAX_PLAYERS) return fail('full', code, 'Oda dolu');
+    if (room.pw) {
+      const t = Date.now();
+      if (t < pwTry.until) return fail('throttle', code, 'Çok fazla yanlış deneme, biraz bekle');
+      if (typeof pw !== 'string' || pw === '') return s.emit('joinFail', { reason: 'password', code, wrong: false });
+      if (!okPw(room, pw)) {
+        if (++pwTry.n >= 5) { pwTry.n = 0; pwTry.until = t + 30000; }
+        return s.emit('joinFail', { reason: 'password', code, wrong: true });
+      }
+      pwTry.n = 0;
+    }
+    enter(room, name);
+  };
+
+  on('create', d => {
+    if (r) return s.emit('err', 'Zaten bir odadasın');
+    if (Object.keys(rooms).length >= MAX_ROOMS) return s.emit('err', 'Sunucu şu an dolu, biraz sonra tekrar dene');
+    const o = d && typeof d === 'object' ? d : { name: d };          // eski istemci: yalnızca ad dizgesi
+    const pname = cleanName(o.name);
+    const pw = typeof o.pw === 'string' ? o.pw.slice(0, 24) : '';
     let c;
     do c = String(Math.floor(10000 + Math.random() * 90000)); while (rooms[c]);
-    rooms[c] = {
-      code: c, players: dict(), started: false, scores: { A: 0, B: 0 }, loss: { A: 0, B: 0 }, round: 0, phase: 'lobby', t: 0,
+    const room = rooms[c] = {
+      code: c, name: cleanText(o.room, 24, pname + ' odası'), pw: pw ? makePw(pw) : null, created: Date.now(),
+      players: dict(), started: false, scores: { A: 0, B: 0 }, loss: { A: 0, B: 0 }, round: 0, phase: 'lobby', t: 0,
       spike: newSpike(), zones: [], orbs: [], pending: [], flights: dict(), dirty: new Set(), n: 0, roundRewardApplied: false
     };
-    join(c, n);
+    enter(room, pname);
   });
-  on('join', (c, n) => join(String(c), n));
+  on('join', (c, n, pw) => join(c, n, pw));
+
+  // Odadan çık (menüye dön) — disconnect ile aynı temizlik
+  const leave = () => {
+    if (!r) return;
+    const room = r, me = room.players[s.id];
+    r = null;
+    if (me && room.spike.carrier === s.id && !room.spike.planted) {
+      if (room.phase === 'live') dropSpike(room, me);                  // canlı raunt: bulunduğu yere düşer
+      else { const np = assignSpike(room, s.id); if (np) toTeam(room, 'A', 'spikeCarrier', { id: np.id }); }
+    }
+    delete room.players[s.id];
+    s.leave(room.code);
+    if (s.connected) { s.join('browser'); s.emit('rooms', publicRooms()); }
+    if (!Object.keys(room.players).length) return removeRoom(room);
+    emit(room, 'left', s.id);
+    emit(room, 'lobby', list(room));
+    if (room.started && room.phase !== 'matchEnd') {
+      if (teamsIn(room) < 2) { room.over = true; endMatch(room); }
+      else if (room.phase === 'live') checkElimination(room);
+    }
+    scheduleRooms();
+  };
+  on('leave', leave);
 
   on('team', t => {
     const p = r && r.players[s.id];
@@ -449,6 +561,7 @@ io.on('connection', s => {
     r.started = true; r.round = 0; r.scores = { A: 0, B: 0 }; r.loss = { A: 0, B: 0 };
     ps.forEach(q => { q.credits = ECON.START_CREDITS; q.k = 0; q.d = 0; q.primary = null; q.side = 'classic'; q.armor = 0; q.survived = false; q.ab.setAgent(q.agent); });
     emit(r, 'start', { players: list(r) });
+    scheduleRooms();
     startRound(r);
     r.iv = setInterval(() => { try { tick(r); flightSweep(r); } catch (e) { console.error('tick hata:', e); } }, DT * 1000);
   });
@@ -485,7 +598,7 @@ io.on('connection', s => {
 
   on('shot', d => {
     const p = r && r.players[s.id];
-    if (r && r.phase === 'live' && p && (p.hp > 0 || p.nde) && hasOwn(WEAPONS, d && d.w))
+    if (r && r.phase === 'live' && p && (p.hp > 0 || p.nde) && hasOwn(WEAPONS, d && d.w) && d.w !== 'spike')
       s.to(r.code).emit('shot', { id: s.id, w: d.w, x: num(d.x), y: num(d.y), z: num(d.z), dx: num(d.dx), dy: num(d.dy), dz: num(d.dz) });
   });
 
@@ -527,8 +640,9 @@ io.on('connection', s => {
   on('plantStart', () => {
     const p = r && r.players[s.id];
     if (!p || r.phase !== 'live' || p.team !== 'A' || p.hp <= 0 || r.spike.planted || r.plant) return;
+    if (r.spike.carrier !== p.id) { s.emit('msg', 'Spike sende değil'); return s.emit('plantCancel', { id: s.id }); }
     const site = ECON.siteAt(p.x, p.z);
-    if (!site) return s.emit('msg', 'Kurulum alanında değilsin');
+    if (!site) { s.emit('msg', 'Kurulum alanında değilsin'); return s.emit('plantCancel', { id: s.id }); }
     p.planting = true; r.plant = { id: p.id, prog: 0, x: p.x, y: p.y, z: p.z, site };
     emit(r, 'plantStart', { id: p.id });
   });
@@ -564,18 +678,7 @@ io.on('connection', s => {
     resolveFlight(r, d.id, x, y, z, num(d.nx), num(d.ny, 1), num(d.nz));
   });
 
-  on('disconnect', () => {
-    if (!r) return;
-    const room = r;
-    delete room.players[s.id];
-    if (!Object.keys(room.players).length) { clearInterval(room.iv); room.over = true; delete rooms[room.code]; return; }
-    emit(room, 'left', s.id);
-    emit(room, 'lobby', list(room));
-    if (room.started && room.phase !== 'matchEnd') {
-      if (teamsIn(room) < 2) { room.over = true; endMatch(room); }
-      else if (room.phase === 'live') checkElimination(room);
-    }
-  });
+  s.on('disconnect', () => { try { leave(); } catch (e) { console.error('[disconnect] hata:', e); } });
 });
 
 srv.listen(process.env.PORT || 3000, () => console.log('VALO3D → http://localhost:' + (process.env.PORT || 3000)));

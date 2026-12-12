@@ -14,7 +14,7 @@ cam.rotation.order = 'YXZ';
 scene.add(cam);
 const muzzleLight = new THREE.PointLight(0xffc266, 0, 14);   // sabit tek ışık: şarj/derleme maliyeti yok
 muzzleLight.position.set(.25, -.1, -.9); cam.add(muzzleLight);
-let muzzleT = 0, recoilAcc = 0, fovT = 75, dmgPool = 0;
+let muzzleT = 0, recoilAcc = 0, fovT = 75, fovBase = 75, dmgPool = 0;
 const resize = () => {
   renderer.setSize(innerWidth, innerHeight);
   cam.aspect = innerWidth / innerHeight;
@@ -51,19 +51,76 @@ const sky = (() => {
   scene.add(mesh); return mesh;
 })();
 
-const QUALITY = { low: [1, false, 1024], med: [1.5, true, 1024], high: [2, true, 2048] };   // [pikselOranı, gölge, gölge haritası]
-function applyQuality(q) {
-  const Q = QUALITY[q] || QUALITY.med; CFG.quality = QUALITY[q] ? q : 'med';
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, Q[0]));
-  resize();
-  renderer.shadowMap.enabled = Q[1];
-  const sun = MapGen.sun;
-  if (sun) {
-    sun.castShadow = Q[1];
-    if (sun.shadow.mapSize.x !== Q[2]) { sun.shadow.mapSize.set(Q[2], Q[2]); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
-  }
-  scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => { m.needsUpdate = true; }); });
+/* =====================================================================
+   GRAFİK AYARLARI — CFG.gfx tek kaynak. Her değişiklik anında sahneye uygulanır ve localStorage'a yazılır.
+   res: çözünürlük ölçeği (% cihaz piksel oranı) · dist: render mesafesi (kamera far + sis) · shadow: 0/1/2
+   lights: dinamik ışıklar (namlu ateşi, Spike) · fx: kıvılcım/kurşun izi/iz çizgisi · fov / fpsCap: bağımsız
+   ===================================================================== */
+const GFX_PRESETS = {
+  low:  { res: 70,  dist: 140, shadow: 0, lights: false, fx: false },
+  med:  { res: 100, dist: 220, shadow: 1, lights: true,  fx: true  },
+  high: { res: 125, dist: 300, shadow: 2, lights: true,  fx: true  }
+};
+const GFX_KEYS = ['res', 'dist', 'shadow', 'lights', 'fx'];          // preset'in kapsadığı alanlar
+const SHADOW_MAP = [0, 1024, 2048];
+const gfxDefaults = q => Object.assign({}, GFX_PRESETS[GFX_PRESETS[q] ? q : 'med'], { fov: 75, fpsCap: 0 });
+const matchPreset = g => Object.keys(GFX_PRESETS).find(k => GFX_KEYS.every(f => GFX_PRESETS[k][f] === g[f])) || 'custom';
+let gfxApplied = { shadow: null, lights: null, fx: null };
+
+function sanitizeGfx() {                                              // eski kayıtlar ({quality}) ve bozuk değerler için
+  const g = Object.assign(gfxDefaults(CFG.quality), CFG.gfx && typeof CFG.gfx === 'object' ? CFG.gfx : {});
+  const n = (v, lo, hi, d) => Number.isFinite(+v) ? Math.max(lo, Math.min(hi, +v)) : d;
+  g.res = n(g.res, 50, 150, 100); g.dist = n(g.dist, 100, 300, 300); g.fov = n(g.fov, 60, 110, 75);
+  g.shadow = [0, 1, 2].includes(+g.shadow) ? +g.shadow : 1;
+  g.lights = !!g.lights; g.fx = !!g.fx;
+  g.fpsCap = [0, 30, 60, 144].includes(+g.fpsCap) ? +g.fpsCap : 0;
+  CFG.gfx = g; CFG.quality = matchPreset(g);
+}
+
+function syncGfxUI() {
+  const g = CFG.gfx;
+  $('rRes').value = g.res; $('vRes').textContent = g.res + '%';
+  $('rDist').value = g.dist; $('vDist').textContent = g.dist + ' m';
+  $('rFov').value = g.fov; $('vFov').textContent = g.fov + '°';
+  $('cLights').checked = g.lights; $('cFx').checked = g.fx;
   document.querySelectorAll('.qbtn').forEach(b => b.classList.toggle('on', b.dataset.q === CFG.quality));
+  document.querySelectorAll('.sbtn').forEach(b => b.classList.toggle('on', +b.dataset.s === g.shadow));
+  document.querySelectorAll('.fbtn').forEach(b => b.classList.toggle('on', +b.dataset.f === g.fpsCap));
+}
+
+function applyGfx() {
+  const g = CFG.gfx;
+  CFG.quality = matchPreset(g);
+  // 1) çözünürlük ölçeği: piksel oranı = cihaz oranı × ölçek (0.5–2 aralığına kırpılır)
+  renderer.setPixelRatio(Math.max(.5, Math.min(2, (window.devicePixelRatio || 1) * g.res / 100)));
+  resize();
+  // 2) gölgeler (kapalı / düşük: 1024 sert / yüksek: 2048 yumuşak)
+  const sun = MapGen.sun;
+  renderer.shadowMap.enabled = g.shadow > 0;
+  renderer.shadowMap.type = g.shadow === 2 ? THREE.PCFSoftShadowMap : THREE.PCFShadowMap;
+  if (sun) {
+    sun.castShadow = g.shadow > 0;
+    const ms = SHADOW_MAP[g.shadow] || 1024;
+    if (sun.shadow.mapSize.x !== ms) { sun.shadow.mapSize.set(ms, ms); if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; } }
+  }
+  // 3) dinamik ışıklar: görünmez ışık sahnenin ışık sayısından düşer (shader daha ucuz derlenir)
+  muzzleLight.visible = g.lights;
+  SPIKE.setLights(g.lights);
+  // 4) render mesafesi: kamera far + sis + gökyüzü kubbesi birlikte ölçeklenir (kubbe far'ın içinde kalmalı)
+  cam.far = g.dist; cam.updateProjectionMatrix();
+  scene.fog.near = g.dist * .15; scene.fog.far = g.dist * .52;
+  sky.scale.setScalar(Math.min(1, g.dist * .92 / 250));
+  // 5) FOV (nişan almıyorken hedef FOV'u değiştir)
+  if (fovT === fovBase) fovT = g.fov;
+  fovBase = g.fov;
+  // 6) efektler kapanınca mevcut kurşun izi / kıvılcımlar temizlenir
+  if (gfxApplied.fx === true && !g.fx) clearFx();
+  // 7) materyaller yalnızca gölge/ışık durumu gerçekten değiştiyse yeniden derlenir (her tıklamada değil)
+  if (gfxApplied.shadow !== g.shadow || gfxApplied.lights !== g.lights) {
+    scene.traverse(o => { if (o.material) [].concat(o.material).forEach(m => { m.needsUpdate = true; }); });
+  }
+  gfxApplied = { shadow: g.shadow, lights: g.lights, fx: g.fx };
+  syncGfxUI();
 }
 
 let mode = 'off';
@@ -79,11 +136,14 @@ const CFG = {
   chColor: '#00ff00',
   chDot: false,
   chDyn: true,
-  quality: 'med', fps: false, vol: .75, mute: false
+  quality: 'med', gfx: null, fps: false, vol: .75, mute: false
 };
 try { Object.assign(CFG, JSON.parse(localStorage.getItem('br_cfg') || '{}')); } catch (e) { /* depolama kapalı olabilir */ }
+sanitizeGfx();
 PA.audio.setVolume(CFG.vol); PA.audio.setMuted(CFG.mute);
 function saveCFG() { try { CFG.vol = PA.audio.getVolume(); localStorage.setItem('br_cfg', JSON.stringify(CFG)); } catch (e) {} }
+let saveT = 0;
+const saveSoon = () => { clearTimeout(saveT); saveT = setTimeout(saveCFG, 250); };      // kaydırıcı sürüklenirken yazmayı seyrelt
 addEventListener('pagehide', saveCFG);
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveCFG(); });
 
@@ -95,6 +155,37 @@ function applyCrosshair() {
   ch.style.setProperty('--ch-col', CFG.chColor);
   ch.classList.toggle('dot', !!CFG.chDot);
 }
+
+/* ---------------- FPS sayacı ----------------
+   Oyun durumundan bağımsız: her karede (menü/lobi dahil) render'dan SONRA sayılır, 500 ms'de bir ortalama alınır.
+   Kapalıyken de ölçülür; açıldığı an güncel değeri gösterir (eski ortalama/bayat sayı yok). F3 ile aç/kapa. */
+const FPS = {
+  n: 0, t0: performance.now(), last: 0, worst: 0, val: 0, ms: 0, low: 0,
+  tick(now) {
+    this.n++;
+    if (this.last) this.worst = Math.max(this.worst, now - this.last);
+    this.last = now;
+    const span = now - this.t0;
+    if (span < 500) return;
+    this.val = this.n * 1000 / span; this.ms = span / this.n; this.low = this.worst ? 1000 / this.worst : this.val;
+    this.n = 0; this.t0 = now; this.worst = 0;
+    if (CFG.fps) this.draw();
+  },
+  draw() {
+    const el = $('fps'), i = renderer.info, v = this.val;
+    el.style.setProperty('--fc', v >= 55 ? '#4fe08a' : v >= 30 ? '#ffd23f' : '#ff4655');
+    el.innerHTML = `<b>${Math.round(v)}</b> FPS <small>${this.ms.toFixed(1)} ms · min ${Math.round(this.low)}</small>\n` +
+      `<small>${i.render.calls} çizim · ${(i.render.triangles / 1000).toFixed(0)}k üçgen · ${i.memory.geometries} geo` +
+      `${mode !== 'off' && pingMs != null ? ' · ' + pingMs + ' ms ping' : ''}</small>`;
+  }
+};
+function setFps(on) {
+  CFG.fps = !!on; show('fps', CFG.fps);
+  const c = $('cFps'); if (c) c.checked = CFG.fps;
+  if (CFG.fps) FPS.draw();
+  saveCFG();
+}
+addEventListener('keydown', e => { if (e.code === 'F3') { e.preventDefault(); setFps(!CFG.fps); } });
 
 function syncSettings() {
   $('rSens').value = (CFG.sens * 1000).toFixed(2);
@@ -109,51 +200,64 @@ function syncSettings() {
   $('cDot').checked = !!CFG.chDot;
   $('cDyn').checked = !!CFG.chDyn;
   $('cMute').checked = !!CFG.mute; $('cFps').checked = !!CFG.fps; show('fps', !!CFG.fps);
+  syncGfxUI();
   $('rVol').value = Math.round(PA.audio.getVolume() * 100);
   $('vVol').textContent = Math.round(PA.audio.getVolume() * 100) + '%';
   applyCrosshair();
 }
 
 function initEscMenu() {
-  document.querySelectorAll('.qbtn').forEach(b => { b.onclick = () => applyQuality(b.dataset.q); });
-  $('cFps').onchange = e => { CFG.fps = e.target.checked; show('fps', CFG.fps); };
-  $('rVol').oninput = e => { PA.audio.setVolume(+e.target.value / 100); CFG.vol = +e.target.value / 100; $('vVol').textContent = e.target.value + '%'; };
+  const setG = (k, v) => { CFG.gfx[k] = v; applyGfx(); saveCFG(); };           // anında uygula + kalıcı yaz
+  document.querySelectorAll('.qbtn').forEach(b => { b.onclick = () => { Object.assign(CFG.gfx, GFX_PRESETS[b.dataset.q]); applyGfx(); saveCFG(); }; });
+  document.querySelectorAll('.sbtn').forEach(b => { b.onclick = () => setG('shadow', +b.dataset.s); });
+  document.querySelectorAll('.fbtn').forEach(b => { b.onclick = () => setG('fpsCap', +b.dataset.f); });
+  $('rRes').oninput = e => { CFG.gfx.res = +e.target.value; applyGfx(); saveSoon(); };
+  $('rDist').oninput = e => { CFG.gfx.dist = +e.target.value; applyGfx(); saveSoon(); };
+  $('rFov').oninput = e => { CFG.gfx.fov = +e.target.value; applyGfx(); saveSoon(); };
+  $('cLights').onchange = e => setG('lights', e.target.checked);
+  $('cFx').onchange = e => setG('fx', e.target.checked);
+  $('cFps').onchange = e => setFps(e.target.checked);
+  $('rVol').oninput = e => { PA.audio.setVolume(+e.target.value / 100); CFG.vol = +e.target.value / 100; $('vVol').textContent = e.target.value + '%'; saveSoon(); };
   $('cMute').onchange = e => { CFG.mute = e.target.checked; PA.audio.setMuted(CFG.mute); saveCFG(); };
   $('rSens').oninput = e => {
     const v = +e.target.value;
     CFG.sens = v / 1000;
     $('vSens').textContent = v.toFixed(2);
+    saveSoon();
   };
   $('rLen').oninput = e => {
     CFG.chLen = +e.target.value;
     $('vLen').textContent = CFG.chLen + 'px';
-    applyCrosshair();
+    applyCrosshair(); saveSoon();
   };
   $('rThick').oninput = e => {
     CFG.chThick = +e.target.value;
     $('vThick').textContent = CFG.chThick + 'px';
-    applyCrosshair();
+    applyCrosshair(); saveSoon();
   };
   $('rGap').oninput = e => {
     CFG.chGap = +e.target.value;
     $('vGap').textContent = CFG.chGap + 'px';
+    saveSoon();
   };
   $('cColor').oninput = e => {
     CFG.chColor = e.target.value;
-    applyCrosshair();
+    applyCrosshair(); saveSoon();
   };
   $('cDot').onchange = e => {
     CFG.chDot = e.target.checked;
-    applyCrosshair();
+    applyCrosshair(); saveCFG();
   };
   $('cDyn').onchange = e => {
     CFG.chDyn = e.target.checked;
+    saveCFG();
   };
   $('bResetSet').onclick = () => {
     CFG.sens = .0022; CFG.chLen = 8; CFG.chThick = 2; CFG.chGap = 6;
     CFG.chColor = '#00ff00'; CFG.chDot = false; CFG.chDyn = true;
     PA.audio.setVolume(.75); PA.audio.setMuted(false); CFG.mute = false; CFG.fps = false;
-    syncSettings();
+    CFG.gfx = gfxDefaults('med'); applyGfx();
+    syncSettings(); saveCFG();
   };
   $('bSettings').onclick = () => {
     show('escMain', false);
@@ -168,7 +272,8 @@ function initEscMenu() {
 }
 initEscMenu();
 syncSettings();
-applyQuality(CFG.quality);
+applyGfx();
+cam.fov = fovT; cam.updateProjectionMatrix();
 
 function openEsc() {
   if (!playing || buyOpen || gameOver || escOpen) return;
@@ -193,7 +298,16 @@ function closeEsc(lock = true) {
   }
 }
 
+function resetOnlineState() {                                  // çevrimiçi oturum bilgisini sıfırla (menüye dönüş)
+  mode = 'off'; myId = null; window._pl = null;
+  round = 1; scores = { A: 0, B: 0 }; phase = 'live';
+  spikeSt.carrier = null; spikeSt.drop = null; P.hasSpike = false;
+  SPIKE.reset(); remoteProg = null; plantState.active = false;
+  $('lerr').textContent = ''; $('err').textContent = '';
+}
+
 function exitToMenu() {
+  const wasOnline = mode === 'on';
   escOpen = false;
   playing = false;
   buyOpen = false;
@@ -221,6 +335,9 @@ function exitToMenu() {
   show('hud', false);
   show('end', false);
   show('lobby', false);
+  show('pwModal', false);
+  if (wasOnline) Net.emit('leave');                           // sunucuda odadan çık: liste/oda sayısı doğru kalsın
+  resetOnlineState();
   show('menu', true);
 }
 
@@ -230,8 +347,9 @@ const P = {
   yaw: 0, pitch: 0, hp: 100, alive: true, ground: true,
   credits: 800, primary: null, side: 'classic', cur: 'side', ammo: {},
   k: 0, d: 0, scoped: false, armor: 0, idx: 0, nde: false, speedT: 0, speedMult: 1, dash: null, bladeT: 0,
-  agent: 'jett', ultCharge: 0
+  agent: 'jett', ultCharge: 0, hasSpike: false
 };
+const spikeSt = { carrier: null, drop: null };          // sunucudan gelen (yalnızca takım A): taşıyıcı id / yere düşen konum
 
 const keys = {};
 let mouseDown = false, lastShot = 0, reloading = 0, stepT = 0, kick = 0;
@@ -249,24 +367,28 @@ function give(id) {
 
 let vm = null;
 function equip(id) {
-  const slot = id === 'blade' ? 'blade' : WEAPONS[id].melee ? 'knife' : (id === P.side ? 'side' : 'primary');
+  const slot = id === 'blade' ? 'blade' : id === 'spike' ? 'spike' : WEAPONS[id].melee ? 'knife' : (id === P.side ? 'side' : 'primary');
   P.cur = slot;
-  if (vm) cam.remove(vm);
+  if (id !== 'spike') cancelPlant();                         // Spike'tan başka eşyaya geçmek kurulumu iptal eder
+  if (vm) { if (vm.userData.dispose) vm.userData.dispose(); cam.remove(vm); }
   vm = PA.buildWeaponModel(id);
   vm.position.set(.25, -.22, -.5);
+  if (id === 'spike' && vm.userData.dev) {                   // Spike: dik tutulan cihaz, çekirdek görünsün diye hafif eğik
+    const d = vm.userData.dev; d.rotation.set(.45, .55, 0); d.position.set(-.04, -.16, -.12);
+  }
   cam.add(vm);
   P.wid = id;
   reloading = 0;
   scope(false);
 }
-const curId = () => P.cur === 'blade' ? 'blade' : P.cur === 'knife' ? 'knife' : (P.cur === 'side' ? P.side : P.primary);
+const curId = () => P.cur === 'blade' ? 'blade' : P.cur === 'spike' ? 'spike' : P.cur === 'knife' ? 'knife' : (P.cur === 'side' ? P.side : P.primary);
 
 function scope(on) {
   const w = WEAPONS[P.wid];
   P.scoped = on;
   show('scope', on && w.scope);
   vm.visible = !(on && w.scope);
-  fovT = on ? (w.scope ? 20 : 55) : 75;                      // döngüde yumuşak geçiş
+  fovT = on ? (w.scope ? 20 : 55) : fovBase;                      // döngüde yumuşak geçiş
 }
 
 function addRemote(p) {
@@ -359,12 +481,23 @@ function flash() {
 }
 
 function tracer(a, b) {
+  if (!CFG.gfx.fx) return;
   const l = new THREE.Line(
     new THREE.BufferGeometry().setFromPoints([a, b]),
     new THREE.LineBasicMaterial({ color: 0xffdd88 })
   );
   scene.add(l);
   fx.push({ m: l, t: .06 });
+}
+
+function clearFx() {                                              // kurşun izi / kıvılcım / iz çizgilerini hemen kaldır
+  for (let i = fx.length - 1; i >= 0; i--) {
+    const f = fx[i];
+    scene.remove(f.m);
+    if (!f.shared) { if (f.m.geometry) f.m.geometry.dispose(); if (f.m.material) f.m.material.dispose(); }
+    if (f.decal) decalCount--;
+  }
+  fx.length = 0;
 }
 
 const hits = p => MapGen.hits(p);
@@ -447,7 +580,7 @@ function spreadNow() {
 
 function fire() {
   const id = curId(), w = WEAPONS[id], now = performance.now() / 1000;
-  if (!P.alive || reloading || now - lastShot < w.rate || buyOpen || escOpen) return;
+  if (id === 'spike' || !P.alive || reloading || now - lastShot < w.rate || buyOpen || escOpen) return;   // Spike ateş etmez
   if (mode === 'on' && phase !== 'live') return;
   const a = w.melee ? null : ammoFor(id);
   if (a && a.mag <= 0) { PA.audio.click(); lastShot = now; return; }
@@ -533,6 +666,7 @@ const DECAL_GEO = new THREE.CircleGeometry(.05, 8), DECAL_MAT = new THREE.MeshBa
 const SPARK_GEO = new THREE.BoxGeometry(.02, .02, .02), SPARK_MAT = new THREE.MeshBasicMaterial({ color: 0xffcc44 });
 let decalCount = 0;
 function decal(h) {
+  if (!CFG.gfx.fx) return;
   const n = h.face.normal.clone().transformDirection(h.object.matrixWorld);
   if (decalCount < 80) {                                            // sınırsız kurşun izi birikmesin
     const d = new THREE.Mesh(DECAL_GEO, DECAL_MAT);
@@ -554,7 +688,7 @@ function decal(h) {
 
 function reload() {
   const id = curId(), w = WEAPONS[id];
-  if (w.melee || reloading) return;
+  if (w.melee || id === 'spike' || reloading) return;
   const a = ammoFor(id);
   if (a.mag >= w.mag || a.res <= 0) return;
   PA.audio.reload(w.cls);
@@ -791,7 +925,7 @@ function board() {
 
 function hud() {
   const id = curId(), w = WEAPONS[id];
-  const a = w.melee ? null : ammoFor(id);
+  const a = w.melee || id === 'spike' ? null : ammoFor(id);
   $('hp').textContent = Math.max(0, Math.min(100, Math.round(P.hp)));
   $('ar').textContent = Math.max(0, Math.round(P.armor));
   $('cr').textContent = mode === 'off' ? '∞' : P.credits;
@@ -816,7 +950,30 @@ function hud() {
     $('spikeHud').classList.add('hide');
   }
 
+  updateSpikeInfo();
   updateAbilityHUD();
+}
+
+// Spike bilgi şeridi: yalnızca saldıran takım görür
+function updateSpikeInfo() {
+  const el = $('spikeInfo');
+  let txt = '', mine = false;
+  if (myTeam === 'A' && !SPIKE.planted && !(mode === 'on' && phase === 'end')) {
+    if (P.hasSpike) {
+      mine = true;
+      if (P.cur !== 'spike') txt = '◈ SPIKE SENDE — [4] ile eline al';
+      else if (plantState.active && plantState.type === 'plant') txt = '◈ KURULUYOR — [4] basılı tut';
+      else if (MapGen.inSite(P.pos)) txt = '◈ [4] BASILI TUT: SPIKE KUR (' + MapGen.inSite(P.pos) + ')';
+      else txt = '◈ Kurulum alanına git (A / B)';
+    } else if (mode === 'on' && spikeSt.drop) txt = '◈ SPIKE YERDE — üstünden geçerek al';
+    else if (mode === 'on' && spikeSt.carrier) {
+      const c = (window._pl || []).find(p => p.id === spikeSt.carrier);
+      txt = '◈ SPIKE: ' + (c ? c.name : 'takım arkadaşı');
+    }
+  }
+  setTxt(el, txt);
+  el.classList.toggle('hide', !txt);
+  el.classList.toggle('mine', mine);
 }
 
 function explodeFx() {
@@ -858,19 +1015,41 @@ function spawn() {
 
 $('bPractice').onclick = () => {
   mode = 'off';
+  myTeam = 'A'; P.hasSpike = true;                              // pratikte Spike sende: 4 ile ele al, siteye git, 4'e basılı tut
   makeBots();
   MapGen.setBarriers(false);
   spawn();
   start();
 };
 
-const NET = () => {
+const NET = quiet => {
   const s = Net.connect();
-  if (!s) { $('err').textContent = 'Sunucu bulunamadı: npm start ile çalıştırın'; return null; }
+  if (!s) { if (!quiet) $('err').textContent = 'Sunucu bulunamadı: npm start ile çalıştırın'; return null; }
   if (s._init) return s;
   s._init = true;
-  mode = 'on';
   const nm = () => $('name').value || 'Ajan';
+
+  s.on('rooms', renderRooms);                                  // aktif oda listesi (sunucudan canlı)
+  s.on('joinFail', d => {
+    if (d.reason === 'password') openPw(d.code, d.wrong);
+    else if (d.reason === 'throttle' && pwCode) $('pwErr').textContent = 'Çok fazla yanlış deneme, biraz bekle.';
+    else closePw();
+  });
+  s.on('spikeState', applySpikeState);
+  s.on('spikeCarrier', d => {
+    spikeSt.carrier = d.id; spikeSt.drop = null; SPIKE.hideDrop();
+    if (d.id === myId) { P.hasSpike = true; feed('Spike alındı — [4] ile eline al'); PA.audio.buy(); }
+    else {
+      if (P.hasSpike) loseSpike();
+      const c = (window._pl || []).find(p => p.id === d.id); feed((c ? c.name : 'Takım arkadaşın') + ' Spike\'ı aldı');
+    }
+  });
+  s.on('spikeDrop', d => {
+    spikeSt.carrier = null; spikeSt.drop = { x: d.x, y: d.y, z: d.z };
+    if (P.hasSpike) loseSpike();
+    SPIKE.showDrop(spikeSt.drop);
+    feed(d.id === myId ? 'Spike düştü' : 'Spike yere düştü!');
+  });
 
   s.on('err', e => {
     $('err').textContent = e;
@@ -878,8 +1057,12 @@ const NET = () => {
     $('bReady').disabled = false;
   });
   s.on('joined', d => {
-    myId = d.id;
+    myId = d.id; mode = 'on';
     $('lc').textContent = d.code;
+    $('lname').textContent = d.name || '';
+    $('llock').textContent = d.locked ? '🔒 şifreli' : '';
+    $('err').textContent = ''; $('lerr').textContent = ''; $('bReady').disabled = false;
+    closePw();
     show('menu', false);
     show('lobby');
   });
@@ -923,6 +1106,8 @@ const NET = () => {
     P.alive = true; P.nde = false; P.hp = 100;
     P.speedT = 0; P.dash = null; P.bladeT = 0;
     if (P.cur === 'blade') equip(P.primary || P.side);
+    if (P.cur === 'spike') equip(P.primary || P.side);
+    P.hasSpike = false; spikeSt.carrier = null; spikeSt.drop = null;     // taşıyıcıyı sunucu yeniden belirler ('spikeState')
     Object.values(remotes).forEach(r => {
       r.g.visible = true;
       r.alive = true;
@@ -1031,6 +1216,8 @@ const NET = () => {
     SPIKE.reset();
     SPIKE.plant(new THREE.Vector3(d.x, d.y, d.z), d.site);
     SPIKE.timer = d.timer;
+    spikeSt.carrier = null; spikeSt.drop = null;
+    if (P.hasSpike) loseSpike();
     if (plantState.active && plantState.type === 'plant') plantState.active = false;
     $('msg').textContent = 'SPIKE KURULDU!';
   });
@@ -1053,6 +1240,7 @@ const NET = () => {
       if (document.pointerLockElement) { skipLockEsc = true; document.exitPointerLock(); }
       show('end');
     } else { $('err').textContent = 'Bağlantı koptu'; $('lerr').textContent = 'Bağlantı koptu'; }
+    renderRooms(null);
   });
   s.on('plantStart', d => { if (d.id !== myId) remoteProg = { id: d.id, type: 'plant', p: 0 }; });
   s.on('defuseStart', d => { if (d.id !== myId) remoteProg = { id: d.id, type: 'defuse', p: d.p || 0 }; });
@@ -1060,24 +1248,68 @@ const NET = () => {
   s.on('defuseProgress', d => { if (remoteProg && d.id === remoteProg.id && remoteProg.type === 'defuse') remoteProg.p = d.p; });
   ['plantCancel', 'defuseCancel', 'spikePlanted', 'spikeDefused', 'spikeExploded', 'round'].forEach(ev => s.on(ev, () => { remoteProg = null; }));
   setInterval(() => { const t0 = performance.now(); s.emit('ping2', 0, () => { pingMs = Math.round(performance.now() - t0); }); }, 2000);
-  s.on('connect_error', () => { $('err').textContent = 'Sunucuya ulaşılamıyor'; });
+  s.on('connect_error', () => { $('err').textContent = 'Sunucuya ulaşılamıyor'; renderRooms(null); });
+  s.on('connect', () => { $('err').textContent = ''; s.emit('rooms:list'); });
   s._nm = nm;
   return s;
 };
+
+if (window.io) NET(true);                                       // menüdeyken sunucu tarayıcısı canlı dolsun
 
 function setRemoteWeapon(r, w) {
   r.w = w;
   PA.setCharWeapon(r.g, w);
 }
 
+/* ---------------- Sunucu tarayıcısı / şifreli oda ---------------- */
+let lastRooms = [], modelsReady = false, pwCode = null;
+function srvMsg(t) { $('srvList').innerHTML = `<div class="srv-empty">${esc(t)}</div>`; $('srvCount').textContent = ''; }
+function renderRooms(list) {
+  if (!list) return srvMsg('Sunucuya bağlanılamıyor');
+  lastRooms = list;
+  $('srvCount').textContent = list.length ? '(' + list.length + ')' : '';
+  if (!list.length) return srvMsg('Aktif oda yok — ilk odayı sen kur!');
+  $('srvList').innerHTML = list.map(r => {
+    const playing = r.state === 'playing', full = r.count >= r.max;
+    const st = playing ? `<span class="st pl">MAÇTA ${r.round | 0}/${r.rounds | 0}</span>` : '<span class="st">LOBİDE</span>';
+    const label = playing ? 'MAÇTA' : full ? 'DOLU' : r.locked ? 'ŞİFRELİ' : 'KATIL';
+    return `<div class="srv-row${r.locked ? ' lock' : ''}"><div class="sn">${r.locked ? '🔒 ' : ''}${esc(r.name)}<small>KOD ${esc(r.code)}</small></div>` +
+      `<span class="pc">${r.count | 0}/${r.max | 0}</span>${st}<button data-join="${esc(r.code)}"${playing || full || !modelsReady ? ' disabled' : ''}>${label}</button></div>`;
+  }).join('');
+}
+PA.modelsReady.then(() => { modelsReady = true; renderRooms(lastRooms); });
+function joinRoom(code, pw) {
+  const s = NET();
+  if (s) s.emit('join', String(code).trim(), $('name').value || 'Ajan', pw || '');
+}
+function openPw(code, wrong) {
+  pwCode = code;
+  const r = lastRooms.find(x => x.code === code);
+  $('pwTitle').textContent = (r ? r.name + ' — ' : '') + 'KOD ' + code;
+  $('pwErr').textContent = wrong ? 'Şifre yanlış, tekrar dene.' : '';
+  $('pwInput').value = '';
+  show('pwModal');
+  setTimeout(() => $('pwInput').focus(), 0);
+}
+function closePw() { pwCode = null; show('pwModal', false); }
+const submitPw = () => { if (pwCode) joinRoom(pwCode, $('pwInput').value); };
+$('pwOk').onclick = submitPw;
+$('pwCancel').onclick = closePw;
+$('pwInput').onkeydown = e => { if (e.key === 'Enter') submitPw(); else if (e.key === 'Escape') closePw(); };
+$('srvList').onclick = e => { const b = e.target.closest('button[data-join]'); if (b && !b.disabled) joinRoom(b.dataset.join); };
+$('bRefresh').onclick = () => { const s = NET(); if (s) s.emit('rooms:list'); };
+
 $('bCreate').onclick = () => {
   const s = NET();
-  if (s) s.emit('create', $('name').value || 'Ajan');
+  if (s) s.emit('create', { name: $('name').value || 'Ajan', room: $('roomName').value, pw: $('roomPw').value });
 };
-$('bJoin').onclick = () => {
-  const s = NET();
-  if (s) s.emit('join', $('code').value.trim(), $('name').value || 'Ajan');
+$('bJoin').onclick = () => joinRoom($('code').value);
+$('bLeave').onclick = () => {                                   // lobiden menüye: sunucuya haber ver (oda listesi güncellensin)
+  Net.emit('leave');
+  resetOnlineState();
+  show('lobby', false); show('menu');
 };
+$('code').onkeydown = e => { if (e.key === 'Enter') $('bJoin').click(); };
 $('tA').onclick = () => Net.emit('team', 'A');
 $('tB').onclick = () => Net.emit('team', 'B');
 $('bReady').onclick = () => { $('bReady').disabled = true; Net.emit('ready'); };
@@ -1126,31 +1358,60 @@ addEventListener('keydown', e => {
     if (e.code === 'Digit1' && P.primary) equip(P.primary);
     if (e.code === 'Digit2') equip(P.side);
     if (e.code === 'Digit3') equip('knife');
+    if (isFour(e.code) && !e.repeat) onSpikeKey();
   }
   if (e.code === 'KeyQ') useAbility('Q');
   if (e.code === 'KeyE') useAbility('E');
   if (e.code === 'KeyC') useAbility('C');
   if (e.code === 'KeyX') useAbility('X');
-  if (e.code === 'KeyF') tryPlantOrDefuse();
+  if (e.code === 'KeyF' && !e.repeat) tryDefuse();
   if (e.code === 'KeyP' && mode === 'off') P.credits = 9999;
 });
 
 addEventListener('keyup', e => {
   keys[e.code] = false;
   if (e.code === 'Tab') show('board', false);
-  if (e.code === 'KeyF') cancelPlantOrDefuse();
+  if (e.code === 'KeyF' && plantState.type === 'defuse') cancelPlantOrDefuse();
+  if (isFour(e.code)) cancelPlant();                       // 4'ü bırakmak kurulumu iptal eder
 });
 
 let plantState = { active: false, progress: 0, type: null };
 let remoteProg = null;                                   // başka oyuncunun kurma/çözme ilerlemesi {id,type,p}
-function tryPlantOrDefuse() {
+
+/* ---- Spike: taşıma / kurma (4 tuşu) ---- */
+const isFour = c => c === 'Digit4' || c === 'Numpad4';
+function loseSpike() {                                   // Spike artık bende değil (kuruldu / düştü / başkasına geçti)
+  P.hasSpike = false;
+  if (P.cur === 'spike') equip(P.primary || P.side);
+}
+function applySpikeState(st) {                           // sunucu -> istemci (yalnızca takım A alır)
+  if (!st) return;
+  spikeSt.carrier = st.carrier || null;
+  if (spikeSt.carrier === myId) P.hasSpike = true;
+  else if (P.hasSpike) loseSpike();
+  if (st.drop && !SPIKE.planted) { spikeSt.drop = st.drop; if (!SPIKE.dropPos()) SPIKE.showDrop(st.drop); }
+  else { spikeSt.drop = null; SPIKE.hideDrop(); }
+}
+function onSpikeKey() {                                  // 4 tuşu: önce eline al, elindeyken kurulum alanında kur
+  if (!P.alive || escOpen) return;
+  if (!P.hasSpike) { if (myTeam === 'A') feed('Spike sende değil'); return; }
+  if (P.cur !== 'spike') { equip('spike'); PA.audio.equip && PA.audio.equip('melee'); return; }
+  tryPlant();
+}
+function tryPlant() {
+  if (!P.alive || escOpen || !P.hasSpike || P.cur !== 'spike') return;
+  if (mode === 'on' && phase !== 'live') { feed('Raunt başlamadan kurulamaz'); return; }
+  if (SPIKE.planted || plantState.active) return;
+  const site = MapGen.inSite(P.pos);
+  if (!site) { feed('Kurulum alanında değilsin (A / B)'); PA.audio.deny(); return; }
+  plantState = { active: true, progress: 0, type: 'plant', site };
+  PA.audio.plantStart();
+  if (mode === 'on') Net.emit('plantStart');
+}
+function tryDefuse() {
   if (!P.alive || escOpen) return;
   if (mode === 'on' && phase !== 'live') return;
-  const site = MapGen.inSite(P.pos);
-  if (myTeam === 'A' && site && !SPIKE.planted) {
-    plantState = { active: true, progress: 0, type: 'plant', site };
-    if (mode === 'on') Net.emit('plantStart');
-  } else if (myTeam === 'B' && SPIKE.planted && SPIKE.obj) {
+  if (myTeam === 'B' && SPIKE.planted && SPIKE.obj) {
     const dist = Math.hypot(P.pos.x - SPIKE.obj.position.x, P.pos.z - SPIKE.obj.position.z);
     if (dist < 3) {
       plantState = { active: true, progress: 0, type: 'defuse' };
@@ -1158,6 +1419,7 @@ function tryPlantOrDefuse() {
     }
   }
 }
+function cancelPlant() { if (plantState.active && plantState.type === 'plant') cancelPlantOrDefuse(); }
 function cancelPlantOrDefuse() {
   if (plantState.active) {
     if (mode === 'on') Net.emit(plantState.type === 'defuse' ? 'defuseCancel' : 'plantCancel');
@@ -1178,8 +1440,8 @@ function updatePlant(dt) {
     SPIKE.setProgress('plant', plantState.progress / ECON.PLANT_TIME, P.pos);
     $('msg').textContent = `SPIKE KURULUYOR ${Math.min(100, Math.floor(plantState.progress / ECON.PLANT_TIME * 100))}%`;
     if (plantState.progress >= ECON.PLANT_TIME) {
-      if (mode === 'off') SPIKE.plant(P.pos.clone(), plantState.site);
-      plantState.active = false;
+      if (mode === 'off') { SPIKE.plant(P.pos.clone(), plantState.site); loseSpike(); $('msg').textContent = 'SPIKE KURULDU!'; }
+      plantState.active = false;                         // çevrimiçi: sunucunun 'spikePlanted' onayı bekler
     }
   } else if (plantState.type === 'defuse') {
     SPIKE.setProgress('defuse', plantState.progress / ECON.DEFUSE_TIME, SPIKE.obj ? SPIKE.obj.position : P.pos);
@@ -1198,7 +1460,7 @@ addEventListener('mousedown', e => {
     mouseDown = true;
     if (!WEAPONS[curId()].auto) fire();
   }
-  if (e.button === 2) scope(!P.scoped);
+  if (e.button === 2 && curId() !== 'spike') scope(!P.scoped);
 });
 addEventListener('mouseup', e => { if (e.button === 0) mouseDown = false; });
 addEventListener('contextmenu', e => e.preventDefault());
@@ -1236,10 +1498,16 @@ function spectate(dt) {
   if (vm) vm.visible = P.alive && !(P.scoped && WEAPONS[P.wid].scope);
 }
 
-let last = performance.now(), netT = 0, mmT = 0, fpsN = 0, fpsT = performance.now();
+let last = performance.now(), netT = 0, mmT = 0, lastFrame = 0;
 let pingMs = null;
 (function loop(now) {
   requestAnimationFrame(loop);
+  const cap = CFG.gfx.fpsCap;                                    // FPS sınırı: fazla kareleri atla
+  if (cap) {
+    const step = 1000 / cap;
+    if (now - lastFrame < step - 1.5) return;
+    lastFrame = now - ((now - lastFrame) % step);
+  }
   const dt = Math.min(.05, (now - last) / 1000);
   last = now;
 
@@ -1250,8 +1518,9 @@ let pingMs = null;
     updatePlant(dt);
     if (SPIKE.planted) {
       const left = SPIKE.update(dt);
-      if (mode === 'off' && left <= 0) { explodeFx(); SPIKE.reset(); }
+      if (mode === 'off' && left <= 0) { explodeFx(); SPIKE.reset(); P.hasSpike = true; }
     }
+    SPIKE.animate(dt);
     updProjs(dt);
     updAbFx(dt);
     if (P.bladeT > 0 && (P.bladeT -= dt) <= 0) equip(P.primary || P.side);
@@ -1267,7 +1536,7 @@ let pingMs = null;
     kick *= Math.pow(.001, dt);
     if (vm) {
       vm.position.z = -.5 + kick;
-      vm.position.y = -.22 - (P.moving ? Math.abs(Math.sin(now / 120)) * .01 : 0);
+      vm.position.y = -.22 - (P.moving ? Math.abs(Math.sin(now / 120)) * .01 : 0) - (plantState.active && plantState.type === 'plant' ? .07 : 0);
     }
 
     for (let i = fx.length - 1; i >= 0; i--) {
@@ -1300,16 +1569,12 @@ let pingMs = null;
         x: P.pos.x, z: P.pos.z, yaw: P.yaw,
         allies: Object.values(remotes).filter(r => r.team === myTeam && r.alive && r.init).map(r => ({ x: r.g.position.x, z: r.g.position.z })),
         enemies: mode === 'off' ? bots.filter(b => !b.dead).map(b => ({ x: b.g.position.x, z: b.g.position.z })) : [],
-        spike: SPIKE.planted && SPIKE.obj ? { x: SPIKE.obj.position.x, z: SPIKE.obj.position.z } : null
+        spike: SPIKE.planted && SPIKE.obj ? { x: SPIKE.obj.position.x, z: SPIKE.obj.position.z } : null,
+        drop: myTeam === 'A' && spikeSt.drop && !SPIKE.planted ? { x: spikeSt.drop.x, z: spikeSt.drop.z } : null
       });
-    }
-    fpsN++;
-    if (CFG.fps && now - fpsT > 500) {
-      const i = renderer.info;
-      $('fps').textContent = `${Math.round(fpsN * 1000 / (now - fpsT))} FPS · ${i.render.calls} çizim · ${(i.render.triangles / 1000).toFixed(0)}k üçgen · ${i.memory.geometries} geo${mode !== 'off' && pingMs != null ? ' · ' + pingMs + ' ms' : ''}`;
-      fpsN = 0; fpsT = now;
     }
   }
   renderer.render(scene, cam);
+  FPS.tick(now);                                                 // render'dan sonra: bu karenin istatistikleri güncel
 })(performance.now());
 })();

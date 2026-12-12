@@ -7,23 +7,47 @@
 </head>
 <body>
 <canvas id="c"></canvas>
+<div id="fps" class="hide"></div>
 
 <!-- ANA MENÜ -->
 <div id="menu">
-  <h1>VALO<span>3D</span></h1>
+  <h1>VALO3D</h1>
   <input id="name" placeholder="Oyuncu adı" maxlength="14" value="Ajan">
   <button id="bPractice">PRATİK YAP (ÇEVRİMDIŞI)</button>
-  <button id="bCreate">ODA KUR</button>
-  <div class="row">
-    <input id="code" placeholder="5 haneli kod" maxlength="5">
-    <button id="bJoin">ODAYA KATIL</button>
+  <div class="mcols">
+    <div class="mcol">
+      <h3>ODA KUR</h3>
+      <input id="roomName" placeholder="Oda adı" maxlength="24" autocomplete="off">
+      <input id="roomPw" type="password" placeholder="Şifre (isteğe bağlı)" maxlength="24" autocomplete="new-password">
+      <button id="bCreate">ODA KUR</button>
+      <h3>KODLA KATIL</h3>
+      <div class="row">
+        <input id="code" placeholder="5 haneli kod" maxlength="5" inputmode="numeric">
+        <button id="bJoin">ODAYA KATIL</button>
+      </div>
+    </div>
+    <div class="mcol srv">
+      <h3>SUNUCU TARAYICISI <span id="srvCount"></span><button id="bRefresh" class="btn-alt" title="Listeyi yenile">↻</button></h3>
+      <div id="srvList"><div class="srv-empty">Sunucuya bağlanılıyor…</div></div>
+    </div>
   </div>
   <p id="err"></p>
 </div>
 
+<!-- ŞİFRE PENCERESİ (şifreli odaya katılırken) -->
+<div id="pwModal" class="hide">
+  <div class="esc-panel">
+    <h2>🔒 ŞİFRELİ ODA</h2>
+    <p id="pwTitle"></p>
+    <input id="pwInput" type="password" placeholder="Oda şifresi" maxlength="24" autocomplete="off">
+    <p id="pwErr"></p>
+    <div class="row"><button id="pwCancel" class="btn-alt">İPTAL</button><button id="pwOk">KATIL</button></div>
+  </div>
+</div>
+
 <!-- LOBİ -->
 <div id="lobby" class="hide">
-  <h2>LOBİ — Kod: <b id="lc"></b></h2>
+  <h2>LOBİ — <span id="lname"></span> <small id="llock"></small><br><small>Kod: <b id="lc"></b></small></h2>
   <div id="pl"></div>
   <div class="row">
     <button id="tA">TAKIM A (Saldıran)</button>
@@ -31,18 +55,19 @@
   </div>
   <div class="agents" id="agentPick"></div>
   <p id="lerr" style="color:#ff4655"></p>
-  <button id="bReady">HAZIR</button>
+  <div class="row"><button id="bLeave" class="btn-alt">ODADAN AYRIL</button><button id="bReady">HAZIR</button></div>
 </div>
 
 <!-- HUD -->
 <div id="hud" class="hide">
-  <canvas id="mm"></canvas><div id="dirInd"><i></i></div><div id="vig"></div><div id="fps" class="hide"></div>
+  <canvas id="mm"></canvas><div id="dirInd"><i></i></div><div id="vig"></div>
   <div id="top">
     <span id="rn">1/11</span>
     <span id="tm">0:00</span>
     <span id="sc">0 - 0</span>
     <span id="spikeHud" class="hide">◈ SPIKE</span>
   </div>
+  <div id="spikeInfo" class="hide"></div>
   <div id="ch"><i></i><i></i><i></i><i></i><b></b></div>
   <div id="hit"></div>
   <div id="msg"></div>
@@ -74,7 +99,19 @@
 
       <h3>GRAFİK</h3>
       <div class="qrow"><button class="btn-alt qbtn" data-q="low">DÜŞÜK</button><button class="btn-alt qbtn" data-q="med">ORTA</button><button class="btn-alt qbtn" data-q="high">YÜKSEK</button></div>
-      <label class="chk-row"><input id="cFps" type="checkbox"><span>FPS / çizim sayacı</span></label>
+      <div class="opt-row"><span>Çözünürlük ölçeği</span><b id="vRes">100%</b></div>
+      <input id="rRes" type="range" min="50" max="150" step="5" value="100">
+      <div class="opt-row"><span>Render mesafesi</span><b id="vDist">300 m</b></div>
+      <input id="rDist" type="range" min="100" max="300" step="10" value="300">
+      <div class="opt-row"><span>Görüş açısı (FOV)</span><b id="vFov">75°</b></div>
+      <input id="rFov" type="range" min="60" max="110" step="1" value="75">
+      <div class="opt-row"><span>Gölgeler</span></div>
+      <div class="qrow"><button class="btn-alt sbtn" data-s="0">KAPALI</button><button class="btn-alt sbtn" data-s="1">DÜŞÜK</button><button class="btn-alt sbtn" data-s="2">YÜKSEK</button></div>
+      <div class="opt-row"><span>FPS sınırı</span></div>
+      <div class="qrow"><button class="btn-alt fbtn" data-f="30">30</button><button class="btn-alt fbtn" data-f="60">60</button><button class="btn-alt fbtn" data-f="144">144</button><button class="btn-alt fbtn" data-f="0">SINIRSIZ</button></div>
+      <label class="chk-row"><input id="cLights" type="checkbox"><span>Dinamik ışıklar (namlu ateşi, Spike)</span></label>
+      <label class="chk-row"><input id="cFx" type="checkbox"><span>Efektler (kıvılcım, kurşun izi, iz çizgisi)</span></label>
+      <label class="chk-row"><input id="cFps" type="checkbox"><span>FPS / çizim sayacı (F3)</span></label>
 
       <h3>CROSSHAIR &amp; HASSASİYET</h3>
 

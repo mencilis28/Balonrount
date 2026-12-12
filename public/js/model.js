@@ -36,6 +36,8 @@ PA.buildWeaponModel = id => {
   const u = { cls: (WEAPONS[id] || {}).cls };
   let muzzleZ;
 
+  if (id === 'spike' && typeof SPIKE !== 'undefined') return SPIKE.buildHeld();      // Spike (4 tuşu): spike.js modeli
+
   if (id === 'knife') {                                                          // Bıçak
     const blade = new THREE.Group(); g.add(blade);
     add(PA.geo.box(.012, .045, .21), M(0xd9dde2, .9, .25), 0, 0, -.16, blade);

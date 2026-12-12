@@ -178,7 +178,7 @@ PA.setCharWeapon = (g, id) => {
   w.position.set(-gr[0], -gr[1], -gr[2]);             // kabza = elin tuttuğu nokta
   w.traverse(o => { if (o.isMesh) o.raycast = noRay; });
   u.slot.add(w); u.slot.visible = true; u.weapon = w;
-  u.oneHand = id === 'knife' || id === 'blade' || !!(typeof WEAPONS !== 'undefined' && WEAPONS[id] && WEAPONS[id].melee);
+  u.oneHand = id === 'knife' || id === 'blade' || id === 'spike' || !!(typeof WEAPONS !== 'undefined' && WEAPONS[id] && WEAPONS[id].melee);
 };
 
 /* ------------------ animasyon ------------------ */
