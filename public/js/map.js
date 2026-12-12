@@ -1,341 +1,337 @@
 /* =====================================================================
-   map.js — "Ascent / Haven / Bind esintili" büyük taktiksel harita (100 x 92 m)
-   Saldıran spawn (güney, +z)  ->  3 rota: A Main / Mid / B Main  ->  Plaza  ->  A & B siteleri
-   Savunan spawn (kuzey, -z).  Rampalar, balkonlar, atlanabilir kasalar, spawn bariyerleri.
-   Çarpışma: AABB kutular + rampa yüksekliği fonksiyonu + dinamik (yetenek) kutular.
+   map.js — VALORANT Ascent (public/models/ascent_map.glb, Draco sıkıştırmalı)
+   - GLTFLoader + DRACOLoader ile yükler; tüm opak mesh'ler tek bir köşe-renkli malzemede
+     bölgesel parçalara (chunk) birleştirilir (binlerce çizim çağrısı yerine ~15-30).
+   - Çarpışma: statik üçgenler TriGrid'e (collision.js) konur; oyuncu duvarı/zemini, mermi ve
+     projektil sorguları bu ızgaradan yapılır (traverse ile yalnızca statik mesh'ler toplanır).
+   - Koordinatlar GLB'nin kendi XZ koordinatlarıdır (1 birim = 1 m). Yalnızca Y ekseni,
+     saldıran spawn zemini y = 0 olacak şekilde kaydırılır (ASCENT.A.y ipucu + ışın ile bulunur).
+   - Dışa açık API (eski MapGen ile uyumlu): build, spawn, inSite, setBarriers, addDyn, removeDyn,
+     pushOut, hits, meshes (yalnızca dinamik), + yeni: load, groundY, wallBlocked, cast, segHit, ...
    ===================================================================== */
-/* ------------------------------------------------------------------
-   HARİTA — Pearl benzeri yerleşim (2D çizimden 1 m'lik ızgaraya çevrildi)
-   Ölçek: 1 birim = 1 m. +x = doğu (saldıran spawn), -x = batı (savunan spawn),
-   -z = kuzey (A site), +z = güney (B site).
-   W: [x0, z0, x1, z1, yükseklik, malzeme, y0]
-   RAMPS: ax:'z' -> yükseklik z boyunca h0->h1 (x genişlik)
-          ax:'x' -> yükseklik x boyunca h0->h1 (z genişlik)
-   ------------------------------------------------------------------ */
-const MAP_LAYOUT = (() => {
-  const W = [
-    [-32,-46,-4,-43,7,"wall",0],
-    [-8,-43,-4,-37,7,"wall",0],
-    [-32,-43,-29,-30,7,"wall",0],
-    [0,-46,3,-30,7,"wall",0],
-    [-41,-30,-29,-27,7,"wall",0],
-    [0,-30,24,-27,7,"wall",0],
-    [-8,-32,-4,-26,7,"wall",0],
-    [-25,-28,-15,-23,7,"wall",0],
-    [21,-27,24,-22,7,"wall",0],
-    [-8,-26,-7,-20,7,"wall",0],
-    [-41,-27,-38,-19,7,"wall",0],
-    [-34,-23,-29,-19,7,"wall",0],
-    [-8,-20,0,-19,7,"wall",0],
-    [21,-22,37,-19,7,"wall",0],
-    [-8,-19,-7,-17,7,"wall",0],
-    [-44,-19,-38,-16,7,"wall",0],
-    [-34,-19,-25,-16,7,"wall",0],
-    [0,-19,15,-16,7,"wall",0],
-    [-44,-16,-41,-14,7,"wall",0],
-    [-50,-14,-41,-12,7,"wall",0],
-    [-20,-17,-15,-12,7,"wall",0],
-    [-8,-13,-7,-12,7,"wall",0],
-    [0,-16,3,-12,7,"wall",0],
-    [12,-16,15,-12,7,"wall",0],
-    [-50,-12,-38,-11,7,"wall",0],
-    [-20,-12,-7,-11,7,"wall",0],
-    [0,-12,15,-9,7,"wall",0],
-    [-32,-11,-7,-8,7,"wall",0],
-    [-32,-8,-6,-6,7,"wall",0],
-    [19,-14,25,-6,7,"wall",0],
-    [23,-6,25,-2,7,"wall",0],
-    [-32,-6,-27,-1,7,"wall",0],
-    [8,-3,14,-1,7,"wall",0],
-    [34,-19,37,0,7,"wall",0],
-    [-50,-11,-48,2,7,"wall",0],
-    [8,-1,20,2,7,"wall",0],
-    [34,0,50,3,7,"wall",0],
-    [-50,2,-38,5,7,"wall",0],
-    [-34,3,-27,6,7,"wall",0],
-    [8,2,11,6,7,"wall",0],
-    [17,2,20,6,7,"wall",0],
-    [-16,3,-15,7,7,"wall",0],
-    [-8,6,-1,7,7,"wall",0],
-    [6,6,11,9,7,"wall",0],
-    [17,6,23,9,7,"wall",0],
-    [-16,7,-2,10,7,"wall",0],
-    [-16,10,-13,11,7,"wall",0],
-    [-5,10,-2,11,7,"wall",0],
-    [-30,6,-27,13,7,"wall",0],
-    [-16,11,-2,13,7,"wall",0],
-    [6,9,9,13,7,"wall",0],
-    [20,9,23,13,7,"wall",0],
-    [47,3,50,13,7,"wall",0],
-    [-34,6,-31,14,7,"wall",0],
-    [-30,13,-25,14,7,"wall",0],
-    [-18,13,-2,14,7,"wall",0],
-    [-7,14,-2,16,7,"wall",0],
-    [6,13,23,16,7,"wall",0],
-    [34,13,50,16,7,"wall",0],
-    [-34,14,-25,17,7,"wall",0],
-    [-18,14,-14,17,7,"wall",0],
-    [-7,16,0,20,7,"wall",0],
-    [34,16,37,20,7,"wall",0],
-    [-41,5,-38,22,7,"wall",0],
-    [12,20,37,23,7,"wall",0],
-    [-41,22,-33,25,7,"wall",0],
-    [-36,25,-33,26,7,"wall",0],
-    [-7,20,-2,26,7,"wall",0],
-    [-36,26,-31,29,7,"wall",0],
-    [-14,31,-2,32,7,"wall",0],
-    [12,23,15,32,7,"wall",0],
-    [-14,32,15,34,7,"wall",0],
-    [-5,34,15,35,7,"wall",0],
-    [-34,29,-31,39,7,"wall",0],
-    [-18,26,-17,39,7,"wall",0],
-    [-14,34,-11,39,7,"wall",0],
-    [-34,39,-30,42,7,"wall",0],
-    [-19,39,-11,42,7,"wall",0],
-    [-33,42,-30,46,7,"wall",0],
-    [-19,42,-16,46,7,"wall",0],
-    [-52,-48,52,-46,9,"wall",0],
-    [-52,46,52,48,9,"wall",0],
-    [-52,-48,-50,48,9,"wall",0],
-    [50,-48,52,48,9,"wall",0],
-    [-25,-43,-24.4,-38,6,"wall",0],
-    [-25,-32,-24.4,-28,6,"wall",0],
-    [-15.5,-43,-15,-37,6,"wall",0],
-    [-15.5,-31,-15,-28,6,"wall",0],
-    [-3,-1,3,4,1.8,"wall",0],
-    [5,-27,11,-23,2.0,"wall",0],
-    [8,27,12,31,1.8,"wall",0],
-    [-23,-34,-21,-32,1.2,"crate",0],
-    [-19,-40,-16.5,-37.5,2,"crate",0],
-    [-19,-31,-17,-29,1.2,"crate",0],
-    [-29,29,-27,31,1.2,"crate",0],
-    [-24,34,-21,37,2,"crate",0],
-    [-22,28,-20,30,1.2,"crate",0],
-    [26,10,28,12,1.2,"crate",0],
-    [30,15,32,17,2,"crate",0],
-    [-24,19,-21,21,1.2,"crate",0],
-    [-30,-24,-28,-22,1.2,"crate",0],
-    [-18,-4,-15,-2,1.2,"crate",0],
-    [2,25,4,27,1.2,"crate",0],
-    [-11,18,-9,20,1.2,"crate",0],
-    [-20,10,-18,12,1.2,"crate",0],
-    [12,-9,14,-7,1.2,"crate",0],
-  ];
-  const RAMPS = [
-    {"x0":-7,"x1":-3,"z0":0,"z1":3,"h0":0,"h1":1.8,"ax":"x"},
-    {"x0":-2,"x1":2,"z0":-5.5,"z1":-1,"h0":0,"h1":1.8,"ax":"z"},
-    {"x0":17,"x1":11,"z0":-27,"z1":-23,"h0":0,"h1":2.0,"ax":"x"},
-    {"x0":8.5,"x1":11.5,"z0":21,"z1":27,"h0":0,"h1":1.8,"ax":"z"},
-  ];
-  // Spawn bariyerleri (buy phase): [x0, z0, x1, z1]
-  const BARRIERS = [[33.5,3,33.5,13],[-38,-11,-38,3]];
-  // Spawn noktaları: A = saldıran (doğuda, batıya bakar), B = savunan (batıda, doğuya bakar)
-  const SPAWNS = { A: [[36,5],[36,8],[36,11],[40,6.5],[40,9.5]], B: [[-41,-8],[-41,-4.5],[-41,-1],[-45,-6.5],[-45,-2.5]] };
-  return { W, RAMPS, BARRIERS, SPAWNS, bounds: { x0: -50, x1: 50, z0: -46, z1: 46 } };
-})();
+const ASCENT = {
+  url: 'models/ascent_map.glb',
+  // Draco çözücü: three r128 ile aynı sürüm. Yerel kullanım için klasörü kopyalayıp yolu 'libs/draco/gltf/' yapın.
+  dracoPath: 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/libs/draco/gltf/',
+  scale: 1,                    // GLB metre cinsinden; farklıysa burada ayarlanır (yalnızca bilgi: XZ ölçeklenmez, bkz. README)
+  chunk: 32,                   // birleştirilmiş çizim parçası boyutu (m)
+  minCollideSize: .8,          // bundan küçük (en büyük kenar) süs nesneleri çarpışmaya girmez
+  mapCastsShadow: false,       // harita gölge atmasın (performans); karakterler haritaya gölge düşürür
+  // Çarpışmaya girmeyen süs/ince nesneler (mesh/düğüm/malzeme adı)
+  noCollide: /Foliage|Grass|Plant|Wires|Papers?|Decal|Puddle|Candle|Flag|Cloth|Rope|Rainpipe|Plushie|Pot_|Rubble|Gravel|Trash|Painting|Spoon|Bottle|Fruit|Sconce|Lamp|Camera|Antenna|Satellite|Hanging|Tree|Glass|Blocker|Collision|Light_|LightFixture|Fish/i,
+  // Hiç çizilmeyen/çarpışmayan yardımcı malzemeler
+  skip: /EnvCollision|LightBlocker/i,
+  // Oyuncu zemin yüksekliği ipuçları (GLB düğüm konumlarından) ve spawn noktaları [x,z] (ham GLB koordinatı)
+  // Not: noktalar çalışma anında zemine oturtulur ve boşluk kontrolü yapılır; uygun değilse çevresinde aranır.
+  A: { y: 4.0, yaw: 0,       pts: [[34, -9], [37, -9], [40, -9], [35.5, -6], [38.5, -6]] },       // saldıran (güneyde, -z'ye bakar)
+  B: { y: 3.0, yaw: Math.PI, pts: [[25, -91], [28, -91], [31, -91], [26.5, -87.5], [29.5, -87.5]] }, // savunan (kuzeyde, +z'ye bakar)
+  // Pratik modu botları: [x, z, hareket(0/1)] — site/orta civarı
+  bots: [[62, -70, 0], [-31.5, -78, 0], [19, -47, 1], [41, -50, 1], [-20, -61, 1]],
+  // Alım fazı bariyerleri [x0,z0,x1,z1] — çevrimiçi modda alım fazında hareket zaten kilitli, bu yüzden boş
+  barriers: [],
+  env: { sky: 0x6ec6ff, fog: 0xa8dcff, fogNear: 45, fogFar: 155 }
+};
 
 const MapGen = {
-  boxes: [], dyn: [], meshes: [], ramps: MAP_LAYOUT.RAMPS, barrierBoxes: [], barrierMeshes: [], active: false, sites: ECON.SITES, _built: false,
+  boxes: [], dyn: [], meshes: [], barrierBoxes: [], barrierMeshes: [], active: false, sites: ECON.SITES,
+  ready: false, failed: null, grid: null, chunks: [], offY: 0, killY: -80,
+  bounds: { x0: -60, x1: 90, z0: -115, z1: 50 }, spawns: { A: [], B: [] }, botList: [],
+  H: 1.8, R: .35, STEP: .55, _built: false,
+  _n3: [0, 0, 0], _ro: new THREE.Vector3(), _rd: new THREE.Vector3(),
+
+  /* ---------- Sahne / ortam ---------- */
+  setupEnvironment(scene) {
+    const e = ASCENT.env;
+    scene.background = new THREE.Color(e.sky);
+    scene.fog = new THREE.Fog(e.fog, e.fogNear, e.fogFar);      // harita dışı boşluğu gizler; applyGfx render mesafesine göre ölçekler
+  },
 
   build(scene) {
-    if (this._built) return; this._built = true;
-    const T = PA.textures(), TILE = 4;
-    const M = {
-      floor: new THREE.MeshStandardMaterial({ map: T.floor, bumpMap: T.floorBump, bumpScale: .7, roughnessMap: T.floorRough, roughness: 1, metalness: .4 }),
-      wall: new THREE.MeshStandardMaterial({ map: T.wall, bumpMap: T.wallBump, bumpScale: .8, roughness: .88 }),
-      crate: new THREE.MeshStandardMaterial({ map: T.crate, roughness: .8 }),
-      ramp: new THREE.MeshStandardMaterial({ map: T.ramp, roughness: .7, metalness: .3 }),
-      bar: new THREE.MeshBasicMaterial({ map: T.barrier, transparent: true, opacity: .6, side: THREE.DoubleSide, depthWrite: false }),
-      mark: l => new THREE.MeshStandardMaterial({ map: T['site' + l], transparent: true, roughness: .6, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, depthWrite: false })
-    };
-    this.M = M;
-
-    // Zemin — doku, yüzey boyutuna orantılı tekrar eder (4 m'de bir karo)
-    const b = MAP_LAYOUT.bounds, fw = b.x1 - b.x0, fd = b.z1 - b.z0;
-    [T.floor, T.floorBump, T.floorRough].forEach(t => t.repeat.set(fw / TILE, fd / TILE));   // üç harita aynı karoda hizalı
-    const fl = new THREE.Mesh(new THREE.PlaneGeometry(fw, fd), M.floor);
-    fl.rotation.x = -Math.PI / 2; fl.receiveShadow = true; scene.add(fl); this.meshes.push(fl);
-
-    // Site işaretleri (zemin üstü prosedürel çizimler)
-    for (const k of ['A', 'B']) {
-      const s = this.sites[k];
-      const sz = s.hw ? Math.min(s.hw, s.hd) * 2.2 : s.r * 2.2;
-      const m = new THREE.Mesh(new THREE.PlaneGeometry(sz, sz), M.mark(k));
-      m.rotation.x = -Math.PI / 2; m.position.set(s.x, .03, s.z); m.renderOrder = 1; scene.add(m);
-    }
-
-    // Site işaret sütunları: uzaktan okunabilir, düşük maliyetli (additive, depthWrite kapalı)
-    this.beacons = [];
-    for (const k of ['A', 'B']) {
-      const s = this.sites[k], col = k === 'A' ? 0xff4655 : 0x46aaff;
-      const beam = new THREE.Mesh(
-        new THREE.CylinderGeometry(1.1, 1.1, 6.5, 20, 1, true),
-        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: .10, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide })
-      );
-      beam.position.set(s.x, 3.25, s.z); beam.raycast = () => {}; scene.add(beam); this.beacons.push(beam);
-    }
-
-    // Kutu UV'leri: dünya boyutuna göre karo (gerilme olmaz)
-    const boxGeo = (w, h, d) => {
-      const key = 'mb' + w + ',' + h + ',' + d;
-      if (PA.cache.geo[key]) return PA.cache.geo[key];
-      const g = new THREE.BoxGeometry(w, h, d), uv = g.attributes.uv, nm = g.attributes.normal, ps = g.attributes.position;
-      for (let i = 0; i < uv.count; i++) {
-        const nx = Math.abs(nm.getX(i)), ny = Math.abs(nm.getY(i)), x = ps.getX(i) + w / 2, y = ps.getY(i) + h / 2, z = ps.getZ(i) + d / 2;
-        if (ny > .5) uv.setXY(i, x / TILE, z / TILE); else if (nx > .5) uv.setXY(i, z / TILE, y / TILE); else uv.setXY(i, x / TILE, y / TILE);
-      }
-      return PA.cache.geo[key] = g;
-    };
-    this._boxGeo = boxGeo;
-
-    for (const [x0, z0, x1, z1, h, mat, y0] of MAP_LAYOUT.W) {
-      const w = x1 - x0, d = z1 - z0;
-      const m = new THREE.Mesh(boxGeo(w, h, d), M[mat]);
-      m.position.set((x0 + x1) / 2, y0 + h / 2, (z0 + z1) / 2);
-      m.castShadow = m.receiveShadow = true; m.updateMatrixWorld(); m.matrixAutoUpdate = false;
-      scene.add(m); this.meshes.push(m);
-      this.boxes.push(new THREE.Box3().setFromObject(m));
-    }
-
-    // Rampalar (kama geometri — düz normaller, dünya UV'li)
-    for (const r of this.ramps) {
-      const m = new THREE.Mesh(this.rampGeo(r, TILE), M.ramp);
-      m.castShadow = m.receiveShadow = true; scene.add(m); this.meshes.push(m);
-    }
-
-    // Spawn bariyerleri (buy phase boyunca): [x0, z0, x1, z1] — yatay ya da dikey çizgi
-    for (const [x0, z0, x1, z1] of MAP_LAYOUT.BARRIERS) {
+    if (this._built) return; this._built = true; this.scene = scene;
+    this.setupEnvironment(scene);
+    scene.add(new THREE.HemisphereLight(0xdff3ff, 0x6c6252, .95));
+    const sun = new THREE.DirectionalLight(0xfff5d6, 1.2);
+    this.sunOff = new THREE.Vector3(35, 70, 30); this.sunDir = this.sunOff.clone().normalize();
+    sun.position.copy(this.sunOff);
+    sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -.0006;
+    Object.assign(sun.shadow.camera, { left: -55, right: 55, top: 55, bottom: -55, near: 1, far: 170 });
+    scene.add(sun); scene.add(sun.target); this.sun = sun;
+    const fill = new THREE.DirectionalLight(0xbfd8ff, .3);
+    fill.position.set(-30, 25, -20); scene.add(fill);
+    // Spawn bariyerleri (varsa)
+    for (const [x0, z0, x1, z1] of ASCENT.barriers) {
       const w = Math.max(Math.abs(x1 - x0), .3), d = Math.max(Math.abs(z1 - z0), .3);
-      const T2 = PA.textures().barrier.clone(); T2.needsUpdate = true; T2.repeat.set(Math.max(w, d) / 3, 1);
-      const bm = new THREE.Mesh(new THREE.BoxGeometry(w, 5, d), new THREE.MeshBasicMaterial({ map: T2, transparent: true, opacity: .6, side: THREE.DoubleSide, depthWrite: false }));
+      const bm = new THREE.Mesh(new THREE.BoxGeometry(w, 5, d), new THREE.MeshBasicMaterial({ color: 0x46aaff, transparent: true, opacity: .25, side: THREE.DoubleSide, depthWrite: false }));
       bm.position.set((x0 + x1) / 2, 2.5, (z0 + z1) / 2); bm.visible = false; scene.add(bm); bm.updateMatrixWorld();
       this.barrierMeshes.push(bm); this.barrierBoxes.push(new THREE.Box3().setFromObject(bm));
     }
-
-    // Güneşli ışık: açık gökyüzü ve sıcak güneş ışığı
-    scene.add(new THREE.HemisphereLight(0xdff3ff, 0x6c6252, 1.15));
-    const sun = new THREE.DirectionalLight(0xfff5d6, 1.45);
-    sun.position.set(35, 70, 30);
-    sun.castShadow = true; sun.shadow.mapSize.set(2048, 2048); sun.shadow.bias = -.0006;
-    Object.assign(sun.shadow.camera, { left: -62, right: 62, top: 62, bottom: -62, near: 1, far: 150 });
-    scene.add(sun); this.sun = sun;
-    const fill = new THREE.DirectionalLight(0xbfd8ff, .35);        // gölgesiz soğuk dolgu: karanlık yüzleri okunur tutar
-    fill.position.set(-30, 25, -20); scene.add(fill);
-
-    this.decorate(scene, T, boxGeo);
   },
 
-  decorate(scene, T, boxGeo) {
-    const trimMat = new THREE.MeshStandardMaterial({ color: 0x343b46, roughness: .65, metalness: .35 });
-    const ventMat = new THREE.MeshStandardMaterial({ map: T.vent, roughness: .7, metalness: .3 });
-    const roofMat = new THREE.MeshStandardMaterial({ map: T.canopy, roughness: .7, metalness: .3, side: THREE.DoubleSide });
+  // Güneş oyuncuyu izler (gölge kutusu hep oyuncu çevresinde kalır); 2 m'ye yuvarlanır → titreme azalır
+  follow(p) {
+    const s = this.sun; if (!s) return;
+    const x = Math.round(p.x / 2) * 2, y = Math.round(p.y / 2) * 2, z = Math.round(p.z / 2) * 2;
+    s.target.position.set(x, y, z); s.position.set(x + this.sunOff.x, y + this.sunOff.y, z + this.sunOff.z);
+  },
 
-    const addProp = (geo, mat, x, y, z, rx = 0, ry = 0, rz = 0, cast = false) => {
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set(x, y, z);
-      m.rotation.set(rx, ry, rz);
-      m.castShadow = cast;
-      m.receiveShadow = true;
-      m.updateMatrixWorld();
-      m.matrixAutoUpdate = false;
-      scene.add(m);
-      this.meshes.push(m);
-      return m;
-    };
+  /* ---------- Yükleme ---------- */
+  load(onStatus) {
+    const st = t => { if (onStatus) onStatus(t); };
+    return new Promise((resolve, reject) => {
+      if (!THREE.GLTFLoader || !THREE.DRACOLoader) return reject(new Error('GLTFLoader/DRACOLoader betikleri yüklenemedi (CDN erişimi?)'));
+      const draco = new THREE.DRACOLoader(); draco.setDecoderPath(ASCENT.dracoPath);
+      const loader = new THREE.GLTFLoader(); loader.setDRACOLoader(draco);
+      st('Harita indiriliyor…');
+      loader.load(ASCENT.url, g => { if (draco.dispose) draco.dispose(); resolve(g); },
+        xhr => { if (xhr && xhr.total) st('Harita indiriliyor… %' + Math.round(xhr.loaded / xhr.total * 100)); },
+        err => { if (draco.dispose) draco.dispose(); reject(err && err.message ? err : new Error('GLB yüklenemedi: ' + ASCENT.url)); });
+    }).then(gltf => this._process(gltf.scene, st)).then(() => { this.ready = true; this.failed = null; });
+  },
 
-    // 1. Sadece büyük duvarlarda korniş ve ara sıra menfez (çubuk/boru kalabalığı yok)
-    let idx = 0;
-    for (const [x0, z0, x1, z1, h, mat, y0] of MAP_LAYOUT.W) {
-      if (mat !== 'wall' || h < 7) continue;
-      const w = x1 - x0, d = z1 - z0;
-      const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
-      idx++;
+  // GLB yüklenemezse düz zeminli yedek harita (oyun yine çalışır)
+  buildFallback(msg) {
+    this.failed = msg || 'bilinmeyen hata';
+    const X0 = -80, X1 = 120, Z0 = -130, Z1 = 60, y = ASCENT.A.y;
+    const T = new Float32Array([X0, y, Z0, X0, y, Z1, X1, y, Z1, X0, y, Z0, X1, y, Z1, X1, y, Z0]);
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(T.slice(), 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0]), 3));
+    geo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(18).fill(.45), 3));
+    const m = new THREE.Mesh(geo, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide }));
+    m.receiveShadow = true; this.scene.add(m); this.chunks.push(m);
+    this._finish(T, 2, null);
+    this.ready = true;
+  },
 
-      if (w >= 10 && d < 4) {
-        addProp(boxGeo(w + .12, .22, d + .16), trimMat, cx, y0 + h - .11, cz);
-        if (idx % 3 === 0) addProp(boxGeo(1.4, .8, d + .12), ventMat, cx, y0 + 3.6, cz);
-      } else if (d >= 10 && w < 4) {
-        addProp(boxGeo(w + .16, .22, d + .12), trimMat, cx, y0 + h - .11, cz);
-        if (idx % 3 === 0) addProp(boxGeo(w + .12, .8, 1.4), ventMat, cx, y0 + 3.6, cz);
+  async _process(root, st) {
+    const wait = () => new Promise(r => setTimeout(r, 0));
+    st('Harita işleniyor…'); await wait();
+    root.updateMatrixWorld(true);
+    const items = [], bb = new THREE.Box3(), size = new THREE.Vector3(), ctr = new THREE.Vector3();
+    const CH = ASCENT.chunk, chunks = new Map();
+    const fullName = o => { let s = '', p = o; for (let i = 0; p && i < 4; i++, p = p.parent) s += (p.name || '') + ' '; return s; };
+    let skipped = 0;
+    root.traverse(o => {                                         // yalnızca statik mesh'ler (animasyon/skin yok)
+      if (!o.isMesh || !o.geometry || !o.geometry.attributes.position) return;
+      const m = Array.isArray(o.material) ? o.material[0] : o.material;
+      if (!m || m.transparent || m.opacity < 1 || ASCENT.skip.test(m.name || '')) { skipped++; return; }
+      const geo = o.geometry, pc = geo.attributes.position.count, ic = geo.index ? geo.index.count : pc;
+      if (!ic) return;
+      bb.setFromObject(o); bb.getSize(size); bb.getCenter(ctr);
+      const nm = fullName(o) + (m.name || '');
+      const collide = Math.max(size.x, size.y, size.z) >= ASCENT.minCollideSize && !ASCENT.noCollide.test(nm);
+      const key = Math.floor(ctr.x / CH) + ',' + Math.floor(ctr.z / CH);
+      let c = chunks.get(key); if (!c) chunks.set(key, c = { vc: 0, ic: 0, items: [] });
+      const it = { o, m, pc, ic, collide, vo: c.vc, io: c.ic };
+      c.vc += pc; c.ic += ic; c.items.push(it); items.push(it);
+    });
+    if (!items.length) throw new Error('GLB içinde çizilebilir mesh bulunamadı');
+    st('Geometri birleştiriliyor… (' + items.length + ' mesh)'); await wait();
+
+    // 1) Chunk geometrileri (dünya uzayı, köşe rengi = malzeme rengi)
+    let collTris = 0; const chunkList = [];
+    for (const c of chunks.values()) {
+      c.pos = new Float32Array(c.vc * 3); c.nor = new Float32Array(c.vc * 3); c.col = new Float32Array(c.vc * 3); c.idx = new Uint32Array(c.ic);
+      for (const it of c.items) {
+        const o = it.o, geo = o.geometry, pa = geo.attributes.position, na = geo.attributes.normal;
+        const e = o.matrixWorld.elements, det = o.matrixWorld.determinant();
+        const col = it.m.color; let r = col.r, g = col.g, b = col.b;
+        if (r > .98 && g > .98 && b > .98 && !it.m.map) r = g = b = .55;      // paletli beyaz malzemeler gri
+        for (let v = 0; v < it.pc; v++) {
+          const x = pa.getX(v), y = pa.getY(v), z = pa.getZ(v), k = (it.vo + v) * 3;
+          c.pos[k] = e[0] * x + e[4] * y + e[8] * z + e[12];
+          c.pos[k + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
+          c.pos[k + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
+          if (na) {                                               // normal: ters devrik matrisin 3x3'ü yerine ölçek-güvenli yaklaşım
+            const nx = na.getX(v), ny = na.getY(v), nz = na.getZ(v);
+            let X = e[0] * nx + e[4] * ny + e[8] * nz, Y = e[1] * nx + e[5] * ny + e[9] * nz, Z = e[2] * nx + e[6] * ny + e[10] * nz;
+            const l = Math.hypot(X, Y, Z) || 1; if (det < 0) { X = -X; Y = -Y; Z = -Z; }
+            c.nor[k] = X / l; c.nor[k + 1] = Y / l; c.nor[k + 2] = Z / l;
+          } else { c.nor[k + 1] = 1; }
+          c.col[k] = r; c.col[k + 1] = g; c.col[k + 2] = b;
+        }
+        const ia = geo.index ? geo.index.array : null;
+        for (let i = 0; i < it.ic; i += 3) {
+          let a = ia ? ia[i] : i, bI = ia ? ia[i + 1] : i + 1, cI = ia ? ia[i + 2] : i + 2;
+          if (det < 0) { const t = bI; bI = cI; cI = t; }          // negatif ölçek: sargı yönünü düzelt
+          const q = it.io + i; c.idx[q] = it.vo + a; c.idx[q + 1] = it.vo + bI; c.idx[q + 2] = it.vo + cI;
+        }
+        if (it.collide) collTris += it.ic / 3;
+      }
+      chunkList.push(c);
+    }
+    st('Çarpışma ızgarası kuruluyor…'); await wait();
+
+    // 2) Çarpışma üçgenleri (dünya uzayı)
+    const T = new Float32Array(collTris * 9); let tn = 0;
+    for (const c of chunkList) for (const it of c.items) {
+      if (!it.collide) continue;
+      for (let i = 0; i < it.ic; i += 3) {
+        const a = c.idx[it.io + i] * 3, b = c.idx[it.io + i + 1] * 3, d = c.idx[it.io + i + 2] * 3, o = tn * 9;
+        const p = c.pos;
+        const e1x = p[b] - p[a], e1y = p[b + 1] - p[a + 1], e1z = p[b + 2] - p[a + 2], e2x = p[d] - p[a], e2y = p[d + 1] - p[a + 1], e2z = p[d + 2] - p[a + 2];
+        const cx = e1y * e2z - e1z * e2y, cy = e1z * e2x - e1x * e2z, cz = e1x * e2y - e1y * e2x;
+        if (cx * cx + cy * cy + cz * cz < 1e-10) continue;        // dejenere üçgen
+        T[o] = p[a]; T[o + 1] = p[a + 1]; T[o + 2] = p[a + 2]; T[o + 3] = p[b]; T[o + 4] = p[b + 1]; T[o + 5] = p[b + 2]; T[o + 6] = p[d]; T[o + 7] = p[d + 1]; T[o + 8] = p[d + 2];
+        tn++;
       }
     }
 
-    // 2. Kanopiler: yalnızca iki köşede ince destek, ortaları ferah
-    const canopies = [
-      { x: -12.5, z: -14.5, w: 7.5, d: 5.5, h: 4.8 },
-      { x: 10.5, z: 4.0, w: 6.5, d: 6.0, h: 4.9 },
-      { x: -11.0, z: 15.5, w: 7.0, d: 5.5, h: 4.8 },
-      { x: 26.5, z: -20.5, w: 8.0, d: 5.0, h: 5.0 }
-    ];
-
-    for (const c of canopies) {
-      addProp(boxGeo(c.w, .26, c.d), roofMat, c.x, c.h, c.z, 0, 0, 0, true);
-      addProp(PA.geo.cylY(.09, c.h, 8), trimMat, c.x - c.w / 2 + .3, c.h / 2, c.z - c.d / 2 + .3);
-      addProp(PA.geo.cylY(.09, c.h, 8), trimMat, c.x + c.w / 2 - .3, c.h / 2, c.z + c.d / 2 - .3);
+    // 3) Three mesh'leri
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
+    this.chunkMat = mat;
+    const group = new THREE.Group(); group.name = 'AscentMap';
+    for (const c of chunkList) {
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(c.pos, 3)); g.setAttribute('normal', new THREE.BufferAttribute(c.nor, 3));
+      g.setAttribute('color', new THREE.BufferAttribute(c.col, 3)); g.setIndex(new THREE.BufferAttribute(c.idx, 1));
+      g.computeBoundingSphere(); g.computeBoundingBox();
+      const m = new THREE.Mesh(g, mat); m.receiveShadow = true; m.castShadow = ASCENT.mapCastsShadow; m.raycast = () => {};   // mermiler TriGrid ile
+      group.add(m); this.chunks.push(m);
     }
+    this.scene.add(group); this.group = group;
+    root.traverse(o => { if (o.isMesh && o.geometry) o.geometry.dispose(); });     // kaynak geometriler artık gerekmiyor
+    this._finish(T, tn, null);
+    console.log('[Ascent] mesh:', items.length, 'atlanan:', skipped, 'chunk:', chunkList.length, 'çarpışma üçgeni:', tn,
+      'sınır X', this.bounds.x0.toFixed(1), this.bounds.x1.toFixed(1), 'Z', this.bounds.z0.toFixed(1), this.bounds.z1.toFixed(1), 'Y-kayması', this.offY.toFixed(2));
   },
 
-  // Rampa (kama) geometrisi. ax:'z' ise z boyunca, ax:'x' ise x boyunca yükselir.
-  rampGeo(r, TILE) {
-    const ax = r.ax === 'x';
-    const u0 = ax ? r.x0 : r.z0, u1 = ax ? r.x1 : r.z1;          // eğim ekseni
-    const v0 = ax ? r.z0 : r.x0, v1 = ax ? r.z1 : r.x1;          // genişlik ekseni
-    const a = r.h0, b = r.h1;
-    const W3 = (u, v, y) => ax ? [u, y, v] : [v, y, u];
-    const ctr = W3((u0 + u1) / 2, (v0 + v1) / 2, (a + b) / 4);   // kama merkezi (yüz yönünü doğrulamak için)
-    const P = [];
-    const tri = (p, q, s) => {
-      const e1 = [q[0] - p[0], q[1] - p[1], q[2] - p[2]], e2 = [s[0] - p[0], s[1] - p[1], s[2] - p[2]];
-      const n = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
-      const g = [(p[0] + q[0] + s[0]) / 3 - ctr[0], (p[1] + q[1] + s[1]) / 3 - ctr[1], (p[2] + q[2] + s[2]) / 3 - ctr[2]];
-      if (n[0] * g[0] + n[1] * g[1] + n[2] * g[2] < 0) { const t = q; q = s; s = t; }   // normal dışa baksın
-      [p, q, s].forEach(v => P.push(v[0], v[1], v[2]));
-    };
-    const V = {
-      a0: W3(u0, v0, 0), a1: W3(u0, v1, 0), b0: W3(u1, v0, 0), b1: W3(u1, v1, 0),      // taban
-      at0: W3(u0, v0, a), at1: W3(u0, v1, a), bt0: W3(u1, v0, b), bt1: W3(u1, v1, b)   // üst
-    };
-    const quad = (p, q, s, t) => { tri(p, q, s); tri(p, s, t); };
-    quad(V.at0, V.bt0, V.bt1, V.at1);        // üst (eğim)
-    quad(V.a0, V.a1, V.b1, V.b0);            // alt
-    quad(V.a0, V.at0, V.bt0, V.b0);          // yan 1
-    quad(V.a1, V.b1, V.bt1, V.at1);          // yan 2
-    quad(V.a0, V.a1, V.at1, V.at0);          // u0 ucu
-    quad(V.b0, V.bt0, V.bt1, V.b1);          // u1 ucu
-    const g = new THREE.BufferGeometry();
-    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
-    g.computeVertexNormals();
-    const n = g.attributes.normal, ps = g.attributes.position, uv = [];
-    for (let i = 0; i < ps.count; i++) {
-      const nx = Math.abs(n.getX(i)), ny = Math.abs(n.getY(i)), x = ps.getX(i), y = ps.getY(i), z = ps.getZ(i);
-      if (ny > .3) uv.push(x / TILE, z / TILE); else if (nx > .5) uv.push(z / TILE, y / TILE); else uv.push(x / TILE, y / TILE);
+  // Izgara + hizalama + spawn/site/minimap hazırlığı
+  _finish(T, n, _) {
+    this.tris = T; this.nTris = n;
+    this.grid = new TriGrid(T, n, 4);
+    const gr = this.grid;
+    // Y hizalama: saldıran spawn merkezinde zemin y = 0 olsun
+    const A = ASCENT.A, pa = A.pts[Math.floor(A.pts.length / 2)];
+    const g0 = gr.groundY(pa[0], A.y + 2.5, pa[1], 15);
+    this.offY = g0 != null ? g0 : A.y;
+    if (g0 == null) console.warn('[Ascent] saldıran spawn zemini bulunamadı; ASCENT.A.y ipucu kullanıldı');
+    for (let i = 1; i < n * 9; i += 3) T[i] -= this.offY;
+    gr.minY -= this.offY; gr.maxY -= this.offY;
+    for (const m of this.chunks) { m.position.y = -this.offY; m.updateMatrix(); m.matrixAutoUpdate = false; m.updateMatrixWorld(true); }
+    this.bounds = { x0: gr.minX - 1, x1: gr.maxX + 1, z0: gr.minZ - 1, z1: gr.maxZ + 1 };
+    this.killY = gr.minY - 25;
+    this._resolveSpawns();
+    this._addBeacons();
+    this._minimapData();
+  },
+
+  /* ---------- Spawn / bot / site ---------- */
+  _free(x, y, z) { return !this.grid.blocked(x, y + this.STEP, z, this.R + .15, y + this.H) && !this.grid.ceilingHit(x, y + this.H, z, .25); },
+  // (x,z) çevresinde zemine oturan, boşluğu olan en yakın nokta
+  _snap(x, z, hintY) {
+    const top = hintY - this.offY + 2.5;
+    const tryAt = (px, pz) => { const g = this.grid.groundY(px, top, pz, 12); return g != null && this._free(px, g, pz) ? { x: px, y: g, z: pz } : null; };
+    let p = tryAt(x, z); if (p) return p;
+    for (let r = 1; r <= 8; r += 1) for (let k = 0; k < 12; k++) {
+      const a = k / 12 * Math.PI * 2; p = tryAt(x + Math.cos(a) * r, z + Math.sin(a) * r); if (p) return p;
     }
-    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    return null;
+  },
+  _resolveSpawns() {
+    for (const t of ['A', 'B']) {
+      const cfg = ASCENT[t]; this.spawns[t] = [];
+      for (const [x, z] of cfg.pts) {
+        const p = this._snap(x, z, cfg.y);
+        if (p) this.spawns[t].push(p); else console.warn('[Ascent] spawn', t, x, z, 'yerleştirilemedi (ASCENT.' + t + '.pts düzenleyin)');
+      }
+      if (!this.spawns[t].length) {                              // son çare: hint noktasını olduğu gibi kullan
+        const c = cfg.pts[0]; this.spawns[t].push({ x: c[0], y: cfg.y - this.offY, z: c[1] });
+        console.warn('[Ascent] takım', t, 'için geçerli spawn bulunamadı; ham ipucu kullanıldı');
+      }
+    }
+    this.botList = [];
+    for (const [x, z, m] of ASCENT.bots) {
+      const p = this._snap(x, z, ASCENT.A.y + 1);
+      if (p) this.botList.push({ x: p.x, y: p.y, z: p.z, m });
+    }
+  },
+  _addBeacons() {
+    this.beacons = [];
+    for (const k of ['A', 'B']) {
+      const s = this.sites[k], col = k === 'A' ? 0xff4655 : 0x46aaff;
+      const gy = this._siteGround(s);
+      const beam = new THREE.Mesh(new THREE.CylinderGeometry(1.1, 1.1, 7, 20, 1, true),
+        new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: .12, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide }));
+      beam.position.set(s.x, gy + 3.5, s.z); beam.raycast = () => {}; this.scene.add(beam); this.beacons.push(beam);
+    }
+  },
+  _siteGround(s) {                                               // site merkezinde oyuncu seviyesi zemini (çatı değil)
+    const hint = (s === this.sites.A ? 5 : 1) - this.offY;       // ham GLB'de site zemin ipuçları (A≈5, B≈1)
+    const p = this._snap(s.x, s.z, hint + this.offY);
+    return p ? p.y : hint;
+  },
+  botSpots() { return this.botList; },
+  spawn(team, idx) {
+    const list = this.spawns[team === 'A' ? 'A' : 'B'], p = list[Math.max(0, idx | 0) % list.length];
+    return { x: p.x, y: p.y, z: p.z, yaw: ASCENT[team === 'A' ? 'A' : 'B'].yaw };
+  },
+  inSite(pos) { return ECON.siteAt(pos.x, pos.z); },
+
+  /* ---------- Sorgular ---------- */
+  clampXZ(p) {
+    const b = this.bounds;
+    if (p.x < b.x0) p.x = b.x0; else if (p.x > b.x1) p.x = b.x1;
+    if (p.z < b.z0) p.z = b.z0; else if (p.z > b.z1) p.z = b.z1;
+  },
+  // (x,z)'de yFrom'dan aşağı en yüksek basılabilir yüzey (statik + Sage duvarı üstü)
+  groundY(x, yFrom, z, maxDrop) {
+    let g = this.grid ? this.grid.groundY(x, yFrom, z, maxDrop || 80) : null;
+    for (let i = 0; i < this.dyn.length; i++) {
+      const b = this.dyn[i].box;
+      if (x >= b.min.x && x <= b.max.x && z >= b.min.z && z <= b.max.z && b.max.y <= yFrom && (g == null || b.max.y > g)) g = b.max.y;
+    }
     return g;
   },
+  _boxHit(b, x, y, z, r, h) { return x + r > b.min.x && x - r < b.max.x && y + h > b.min.y && y < b.max.y && z + r > b.min.z && z - r < b.max.z; },
+  // Oyuncu (ayak konumu p) bir duvara/engele çarpıyor mu? Statik üçgenler için kutu ayak+STEP'ten başlar (merdiven/rampa tırmanılır)
+  wallBlocked(p) {
+    const r = this.R, h = this.H;
+    if (this.grid && this.grid.blocked(p.x, p.y + this.STEP, p.z, r, p.y + h)) return true;
+    for (let i = 0; i < this.dyn.length; i++) if (this._boxHit(this.dyn[i].box, p.x, p.y, p.z, r, h)) return true;
+    if (this.active) for (let i = 0; i < this.barrierBoxes.length; i++) if (this._boxHit(this.barrierBoxes[i], p.x, p.y, p.z, r, h)) return true;
+    return false;
+  },
+  hits(p) { return this.wallBlocked(p) ? { max: { y: p.y } } : null; },   // eski API uyumu
+  ceilingHit(p, dist) { return this.grid ? this.grid.ceilingHit(p.x, p.y + this.H, p.z, dist) : false; },
 
-  /* ---------- Çarpışma ---------- */
-  rampH(x, z) {                                    // rampa üzerindeyse yüksekliği, değilse null
-    for (const r of this.ramps) {
-      if (r.ax === 'x') {                            // x boyunca yükselen rampa
-        if (z >= Math.min(r.z0, r.z1) && z <= Math.max(r.z0, r.z1) && x >= Math.min(r.x0, r.x1) && x <= Math.max(r.x0, r.x1))
-          return r.h0 + (x - r.x0) / (r.x1 - r.x0) * (r.h1 - r.h0);
-      } else {                                       // z boyunca yükselen rampa
-        if (x >= Math.min(r.x0, r.x1) && x <= Math.max(r.x0, r.x1) && z >= Math.min(r.z0, r.z1) && z <= Math.max(r.z0, r.z1))
-          return r.h0 + (z - r.z0) / (r.z1 - r.z0) * (r.h1 - r.h0);
+  // THREE.Raycaster ile aynı arayüz: statik harita (TriGrid) + dinamik mesh'ler; Three benzeri isabet döndürür
+  cast(rc) {
+    const o = rc.ray.origin, d = rc.ray.direction, far = Math.min(rc.far || 400, 400);
+    let best = null;
+    if (this.grid) {
+      const t = this.grid.ray(o.x, o.y, o.z, d.x, d.y, d.z, far, 0);
+      if (t >= 0) {
+        const n = this.grid.normal(this.grid.hitTri, this._n3);
+        if (n[0] * d.x + n[1] * d.y + n[2] * d.z > 0) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }   // normal ışına karşı baksın
+        best = { distance: t, point: new THREE.Vector3(o.x + d.x * t, o.y + d.y * t, o.z + d.z * t), face: { normal: new THREE.Vector3(n[0], n[1], n[2]) }, object: MapGen._ident };
       }
     }
-    return null;
+    if (this.meshes.length) {
+      const h = rc.intersectObjects(this.meshes, false)[0];
+      if (h && (!best || h.distance < best.distance)) best = h;
+    }
+    return best;
   },
-  hits(p, ry = 1.8, rr = .35) {                    // oyuncu AABB'si ile kutular
-    const mnx = p.x - rr, mxx = p.x + rr, mny = p.y, mxy = p.y + ry, mnz = p.z - rr, mxz = p.z + rr;
-    const test = b => mxx > b.min.x && mnx < b.max.x && mxy > b.min.y && mny < b.max.y && mxz > b.min.z && mnz < b.max.z;
-    for (let i = 0; i < this.boxes.length; i++) if (test(this.boxes[i])) return this.boxes[i];
-    for (let i = 0; i < this.dyn.length; i++) if (test(this.dyn[i].box)) return this.dyn[i].box;
-    if (this.active) for (let i = 0; i < this.barrierBoxes.length; i++) if (test(this.barrierBoxes[i])) return this.barrierBoxes[i];
-    return null;
+  _ident: { matrixWorld: new THREE.Matrix4() },
+  // a->b doğru parçası engele çarpıyor mu? {point, normal} veya null (projektiller için)
+  segHit(a, b) {
+    const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z, L = Math.hypot(dx, dy, dz);
+    if (L < 1e-6) return null;
+    let res = null;
+    if (this.grid) {
+      const t = this.grid.ray(a.x, a.y, a.z, dx / L, dy / L, dz / L, L, 0);
+      if (t >= 0) {
+        const n = this.grid.normal(this.grid.hitTri, [0, 0, 0]);
+        if (n[0] * dx + n[1] * dy + n[2] * dz > 0) { n[0] = -n[0]; n[1] = -n[1]; n[2] = -n[2]; }
+        res = { point: new THREE.Vector3(a.x + dx / L * t, a.y + dy / L * t, a.z + dz / L * t), normal: new THREE.Vector3(n[0], n[1], n[2]) };
+      }
+    }
+    if (!res) for (const d of this.dyn) if (d.box.containsPoint(b)) { res = { point: a.clone(), normal: new THREE.Vector3(0, 1, 0) }; break; }
+    return res;
   },
-  // Dinamik kutu (Sage duvarı): görünür mesh + çarpışma + mermi engeli
+
+  /* ---------- Dinamik kutular (Sage duvarı vb.) ve bariyerler ---------- */
   addDyn(id, box, mesh) { this.dyn.push({ id, box, mesh }); if (mesh) this.meshes.push(mesh); },
   removeDyn(id) {
     const i = this.dyn.findIndex(d => d.id === id); if (i < 0) return;
@@ -349,13 +345,25 @@ const MapGen = {
       if (m === dl) p.x = box.min.x - rr - .02; else if (m === dr) p.x = box.max.x + rr + .02; else if (m === dt) p.z = box.min.z - rr - .02; else p.z = box.max.z + rr + .02;
     }
   },
-
   setBarriers(on) { this.barrierMeshes.forEach(b => b.visible = on); this.active = on; },
-  inSite(pos) { return ECON.siteAt(pos.x, pos.z); },
-  // Spawn noktası: A (saldıran) doğuda ve batıya bakar, B (savunan) batıda ve doğuya bakar
-  spawn(team, idx) {
-    const list = MAP_LAYOUT.SPAWNS[team === 'A' ? 'A' : 'B'];
-    const p = list[Math.max(0, idx | 0) % list.length];
-    return { x: p[0], z: p[1], yaw: team === 'A' ? Math.PI / 2 : -Math.PI / 2 };
+
+  /* ---------- Mini harita verisi: yukarıdan görünüm (yükseklik bantları + duvar çizgileri) ---------- */
+  _minimapData() {
+    const T = this.tris, n = this.nTris, LO = -10, HI = 22, B = 16;
+    const bands = Array.from({ length: B }, () => []), walls = [];
+    for (let i = 0; i < n; i++) {
+      const o = i * 9;
+      const e1x = T[o + 3] - T[o], e1y = T[o + 4] - T[o + 1], e1z = T[o + 5] - T[o + 2], e2x = T[o + 6] - T[o], e2y = T[o + 7] - T[o + 1], e2z = T[o + 8] - T[o + 2];
+      const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x, len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
+      const up = Math.abs(ny) / len;
+      if (up > .6) {                                              // yatay yüzey: yüksekliğe göre bant
+        const cy = (T[o + 1] + T[o + 4] + T[o + 7]) / 3, k = Math.max(0, Math.min(B - 1, Math.floor((cy - LO) / (HI - LO) * B)));
+        bands[k].push(i);
+      } else if (up < .25) {                                      // dikey yüzey: en uzun XZ kenarı çizgi olur
+        const ymin = Math.min(T[o + 1], T[o + 4], T[o + 7]), ymax = Math.max(T[o + 1], T[o + 4], T[o + 7]);
+        if (ymax - ymin >= 1.2) walls.push(i);
+      }
+    }
+    this.mm = { bands, walls, LO, HI, B };
   }
 };

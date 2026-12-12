@@ -58,7 +58,8 @@
     ROUNDS: 11, EARLY_CLINCH: false,
     BUY_TIME: 20, LIVE_TIME: 100, SPIKE_TIME: 45, PLANT_TIME: 4, DEFUSE_TIME: 7, ROUND_END_TIME: 5,
     // Site'lar dikdörtgen: merkez (x,z) + yarım genişlik hw (x ekseni) / yarım derinlik hd (z ekseni)
-    SITES: { A: { x: -20, z: -35.5, hw: 5, hd: 7.5 }, B: { x: -24.5, z: 32, hw: 6.5, hd: 7 } },
+    // Ascent (GLB ham XZ koordinatları): A ≈ Bomb_Site_Outline_4, B ≈ Bomb_Site_Outline8 düğümleri. Gerekirse ince ayar yapın.
+    SITES: { A: { x: 62, z: -70, hw: 9, hd: 9 }, B: { x: -31.5, z: -78, hw: 8, hd: 8 } },
 
     siteAt(x, z) {
       for (const k in this.SITES) { const s = this.SITES[k]; if (Math.abs(x - s.x) <= s.hw && Math.abs(z - s.z) <= s.hd) return k; }

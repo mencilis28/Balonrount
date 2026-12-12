@@ -126,7 +126,7 @@ const SPIKE = {
   plant(pos, site) {
     if (this.planted) return;
     const g = this._build();
-    g.position.set(pos.x, 0, pos.z);
+    g.position.set(pos.x, pos.y || 0, pos.z);
     this.scene.add(g);
     this.obj = g;
     this.planted = true;

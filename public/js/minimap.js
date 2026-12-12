@@ -1,29 +1,46 @@
 /* =====================================================================
    minimap.js — Dönen mini harita (oyuncu hep yukarı bakar)
-   Statik katman (duvarlar, rampalar, site'lar) bir kez çizilir; her karede yalnızca
+   Statik katman (Ascent GLB'den: yükseklik bantları, duvarlar, site'lar) bir kez çizilir; her karede yalnızca
    döndürülüp kırpılarak çizilir. Dışa açık API: Minimap.init(canvas), Minimap.draw(state)
    state = { x, z, yaw, allies:[{x,z}], enemies:[{x,z}], spike:{x,z}|null, drop:{x,z}|null }
    ===================================================================== */
 const Minimap = {
-  size: 170, range: 34, cv: null, cx: null, bg: null, S: 4, b: null,
+  size: 170, range: 34, cv: null, cx: null, bg: null, S: 3, b: null,
 
   init(canvas) {
     this.cv = canvas; canvas.width = canvas.height = this.size; this.cx = canvas.getContext('2d');
-    const b = this.b = MAP_LAYOUT.bounds, S = this.S;
-    const w = (b.x1 - b.x0) * S, h = (b.z1 - b.z0) * S;
+    const b = this.b = MapGen.bounds, S = this.S, mm = MapGen.mm, T = MapGen.tris;
+    const w = Math.ceil((b.x1 - b.x0) * S), h = Math.ceil((b.z1 - b.z0) * S);
     const bg = document.createElement('canvas'); bg.width = w; bg.height = h;
     const g = bg.getContext('2d'), X = x => (x - b.x0) * S, Z = z => (z - b.z0) * S;
     g.fillStyle = '#0c141c'; g.fillRect(0, 0, w, h);
-    for (const [x0, z0, x1, z1, hgt] of MAP_LAYOUT.W) {          // yüksek duvar açık, alçak siper koyu
-      g.fillStyle = hgt >= 7 ? '#6b7a8a' : '#3f4d5c';
-      g.fillRect(X(x0), Z(z0), (x1 - x0) * S, (z1 - z0) * S);
+    if (mm && T) {
+      // 1) yatay yüzeyler: alçaktan yükseğe bantlar (yüksek yüzey alttakini örter → binalar dolu blok görünür)
+      for (let k = 0; k < mm.B; k++) {
+        const list = mm.bands[k]; if (!list.length) continue;
+        const f = k / (mm.B - 1), v = Math.round(34 + f * 96);
+        g.fillStyle = 'rgb(' + (v - 6) + ',' + v + ',' + (v + 8) + ')';
+        g.beginPath();
+        for (let q = 0; q < list.length; q++) {
+          const o = list[q] * 9;
+          g.moveTo(X(T[o]), Z(T[o + 2])); g.lineTo(X(T[o + 3]), Z(T[o + 5])); g.lineTo(X(T[o + 6]), Z(T[o + 8])); g.closePath();
+        }
+        g.fill();
+      }
+      // 2) dikey yüzeyler: duvar çizgileri
+      g.strokeStyle = '#c9d4df'; g.lineWidth = Math.max(1, S * .35); g.beginPath();
+      for (let q = 0; q < mm.walls.length; q++) {
+        const o = mm.walls[q] * 9; let bi = 0, bl = -1;
+        for (let e = 0; e < 3; e++) {
+          const i0 = o + e * 3, i1 = o + ((e + 1) % 3) * 3, l = Math.hypot(T[i1] - T[i0], T[i1 + 2] - T[i0 + 2]);
+          if (l > bl) { bl = l; bi = e; }
+        }
+        const i0 = o + bi * 3, i1 = o + ((bi + 1) % 3) * 3;
+        if (bl > .3) { g.moveTo(X(T[i0]), Z(T[i0 + 2])); g.lineTo(X(T[i1]), Z(T[i1 + 2])); }
+      }
+      g.stroke();
     }
-    g.fillStyle = '#566a45';
-    for (const r of MAP_LAYOUT.RAMPS) {
-      const xa = Math.min(r.x0, r.x1), xb = Math.max(r.x0, r.x1), za = Math.min(r.z0, r.z1), zb = Math.max(r.z0, r.z1);
-      g.fillRect(X(xa), Z(za), (xb - xa) * S, (zb - za) * S);
-    }
-    g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 30px Arial';
+    g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 28px Arial';
     for (const k of ['A', 'B']) {                                // site'lar: renkli çerçeve + harf
       const s = ECON.SITES[k], col = k === 'A' ? '#ff4655' : '#46aaff';
       g.fillStyle = col + '30'; g.fillRect(X(s.x - s.hw), Z(s.z - s.hd), s.hw * 2 * S, s.hd * 2 * S);

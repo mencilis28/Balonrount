@@ -583,7 +583,7 @@ io.on('connection', s => {
     const p = r && r.players[s.id];
     if (!p || !d || (p.hp <= 0 && !p.nde)) return;
     const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
-    const t = now(), nx = cl(num(d.x), -150, 150), ny = cl(num(d.y), -2, 40), nz = cl(num(d.z), -150, 150);   // harita dışı/aşırı değerler kırpılır
+    const t = now(), nx = cl(num(d.x), -200, 200), ny = cl(num(d.y), -60, 80), nz = cl(num(d.z), -200, 200);   // harita dışı/aşırı değerler kırpılır
     // Canlı raundda makul hızı aşan konum reddedilir (ışınlanma / hız hilesi); buy/roundEnd serbest
     const dt = Math.min(2, Math.max(.05, t - (p.lastT || t)));
     const moved = Math.hypot(nx - p.x, nz - p.z);

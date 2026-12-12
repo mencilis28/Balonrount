@@ -7,8 +7,7 @@ const animSt = (st, pitch) => ({ speed: st === 'walk' ? 4.5 : 0, dead: st === 'd
 const renderer = new THREE.WebGLRenderer({ canvas: $('c'), antialias: true });
 renderer.shadowMap.enabled = true;
 const scene = new THREE.Scene();
-scene.background = new THREE.Color(0x6ec6ff);
-scene.fog = new THREE.Fog(0xa8dcff, 45, 155);
+MapGen.setupEnvironment(scene);                                // gökyüzü rengi + uzaklık sisi (harita dışı boşluğu gizler)
 const cam = new THREE.PerspectiveCamera(75, 1, .05, 300);
 cam.rotation.order = 'YXZ';
 scene.add(cam);
@@ -25,7 +24,16 @@ resize();
 
 MapGen.build(scene);
 SPIKE.init(scene);
-Minimap.init($('mm'));
+
+// Ascent GLB (Draco) haritasını yükle; bitene kadar yükleme ekranı. Hata olursa düz zeminli yedek harita.
+function onMapReady() {
+  Minimap.init($('mm'));
+  const el = $('mapLoad'); if (el) el.classList.add('hide');
+  if (MapGen.failed) { const e = $('err'); if (e) e.textContent = 'Harita yüklenemedi (' + MapGen.failed + ') — düz zeminli yedek harita kullanılıyor.'; }
+}
+MapGen.load(t => { const m = $('mapMsg'); if (m) m.textContent = t; })
+  .then(onMapReady)
+  .catch(err => { console.error('[Ascent] yükleme hatası:', err); MapGen.buildFallback(err && err.message ? err.message : String(err)); onMapReady(); });
 
 // Gökyüzü kubbesi: tek çizim çağrısı; güneş diski gerçek yönlü ışıkla aynı yönde
 const sky = (() => {
@@ -41,7 +49,7 @@ const sky = (() => {
       b.addColorStop(0, 'rgba(255,255,255,.55)'); b.addColorStop(1, 'rgba(255,255,255,0)'); g.fillStyle = b; g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
     }
   }
-  const d = MapGen.sun.position.clone().normalize();
+  const d = MapGen.sunDir.clone();
   const sx = ((Math.atan2(d.z, -d.x) / (Math.PI * 2)) + 1) % 1 * W, sy = Math.acos(d.y) / Math.PI * H;
   const glow = g.createRadialGradient(sx, sy, 0, sx, sy, 90);
   glow.addColorStop(0, 'rgba(255,255,235,1)'); glow.addColorStop(.12, 'rgba(255,248,210,.9)'); glow.addColorStop(.3, 'rgba(255,240,190,.28)'); glow.addColorStop(1, 'rgba(255,240,190,0)');
@@ -421,8 +429,7 @@ function removeRemote(id) {
 }
 
 function makeBots() {
-  const positions = [[9, -21, 1], [28, 18, 1], [-20, -35, 0], [-24, 32, 0], [0, -7, 0]];
-  positions.forEach(([x, z, m], i) => {
+  MapGen.botSpots().forEach(({ x, y, z, m }, i) => {
     const g = PA.buildAgent('bot', 'bot');
     g.userData.hitboxes = [];
     g.traverse(o => {
@@ -435,9 +442,9 @@ function makeBots() {
       }
     });
     PA.setCharWeapon(g, 'vandal');
-    const b = { bot: true, g, hp: 100, x, z, moves: m, ph: i * 2, dead: 0 };
+    const b = { bot: true, g, hp: 100, x, y, z, moves: m, ph: i * 2, dead: 0 };
     g.userData.hitboxes.forEach(o => o.userData.owner.ref = b);
-    g.position.set(x, 0, z);
+    g.position.set(x, y, z);
     scene.add(g);
     bots.push(b);
   });
@@ -449,7 +456,7 @@ function updBots(t, dt) {
       b.dead = 0; b.hp = 100;
       b.g.visible = true;
       b.g.rotation.z = 0;
-      b.g.position.y = 0;
+      b.g.position.y = b.y;
     }
     const dx = b.moves ? Math.sin(t + b.ph) * 4 : 0;
     b.g.position.set(b.x + dx, b.g.position.y, b.z);
@@ -500,20 +507,12 @@ function clearFx() {                                              // kurşun izi
   fx.length = 0;
 }
 
-const hits = p => MapGen.hits(p);
-
+// Yatay hareket: büyük adımlar tünellemeyi önlemek için bölünür; duvar çarpışması MapGen.wallBlocked (TriGrid)
 function moveAxis(ax, d) {
-  P.pos[ax] += d;
-  let b = hits(P.pos);
-  if (b) {
-    if (b.max.y - P.pos.y <= .6 && b.max.y - P.pos.y > 0) {
-      const y = P.pos.y;
-      P.pos.y = b.max.y + .01;
-      if (hits(P.pos)) P.pos.y = y, P.pos[ax] -= d;
-    } else P.pos[ax] -= d;
-  } else {
-    const rh = MapGen.rampH(P.pos.x, P.pos.z);
-    if (rh != null && rh - P.pos.y > .6) P.pos[ax] -= d;
+  const n = Math.max(1, Math.ceil(Math.abs(d) / .2)), sd = d / n;
+  for (let i = 0; i < n; i++) {
+    const old = P.pos[ax]; P.pos[ax] += sd;
+    if (MapGen.wallBlocked(P.pos)) { P.pos[ax] = old; break; }   // eksen ayrımı → duvar boyunca kayma
   }
 }
 
@@ -527,27 +526,23 @@ function physics(dt) {
   f /= l; s /= l;
   const dx = (-Math.sin(P.yaw) * f + Math.cos(P.yaw) * s) * sp * dt;
   const dz = (-Math.cos(P.yaw) * f - Math.sin(P.yaw) * s) * sp * dt;
-  if (locked && !escOpen && (P.alive || P.nde)) { moveAxis('x', dx); moveAxis('z', dz); }
+  if (MapGen.ready && locked && !escOpen && (P.alive || P.nde)) { moveAxis('x', dx); moveAxis('z', dz); }
   P.moving = (f || s) && locked && !escOpen && P.alive;
 
   if (keys.Space && P.ground && locked && !escOpen && P.alive) { P.vel.y = 7; P.ground = false; }
-  const rf0 = MapGen.rampH(P.pos.x, P.pos.z);
-  if (rf0 != null && P.ground && P.vel.y <= 0 && P.pos.y > rf0 && P.pos.y - rf0 < .6) P.pos.y = rf0;
-  P.vel.y -= 22 * dt;
-  const oy = P.pos.y;
-  P.pos.y += P.vel.y * dt;
-  P.ground = false;
-  const fy = MapGen.rampH(P.pos.x, P.pos.z);
-  const floorY = fy == null ? 0 : fy;
-  if (P.pos.y <= floorY) { P.pos.y = floorY; P.vel.y = 0; P.ground = true; }
-  const b = hits(P.pos);
-  if (b) {
-    if (P.vel.y <= 0 && oy >= b.max.y - .05) {
-      P.pos.y = b.max.y; P.vel.y = 0; P.ground = true;
-    } else {
-      P.pos.y = oy;
-      P.vel.y = Math.min(0, P.vel.y);
+  if (MapGen.ready) {
+    // Dikey hareket: ayak+STEP'ten aşağı ışın → basılabilir zemin (merdiven/rampa/kasa/çatı)
+    const g = MapGen.groundY(P.pos.x, P.pos.y + MapGen.STEP, P.pos.z, 90);
+    if (P.vel.y <= 0 && P.ground && g != null && P.pos.y - g <= .6) { P.pos.y = g; P.vel.y = 0; }   // yere yapış (iniş eğimi/merdiven)
+    else {
+      P.vel.y -= 22 * dt;
+      let ny = P.pos.y + P.vel.y * dt;
+      if (P.vel.y > 0 && MapGen.ceilingHit(P.pos, P.vel.y * dt + .05)) { P.vel.y = 0; ny = P.pos.y; }   // tavana çarptı
+      if (g != null && P.vel.y <= 0 && ny <= g) { P.pos.y = g; P.vel.y = 0; P.ground = true; }
+      else { P.pos.y = ny; P.ground = false; }
     }
+    MapGen.clampXZ(P.pos);
+    if (P.pos.y < MapGen.killY) { spawn(); }                      // boşluğa düştü → spawn'a dön
   }
 
   if (P.moving && P.ground && !keys.ShiftLeft) {
@@ -605,7 +600,7 @@ function fire() {
     ray.setFromCamera({ x: (Math.random() - .5) * sp * 2, y: (Math.random() - .5) * sp * 2 }, cam);
     ray.far = w.melee ? 2.2 : 200;
     const th = ray.intersectObjects(live, false)[0];
-    const wh = ray.intersectObjects(MapGen.meshes, false)[0];
+    const wh = MapGen.cast(ray);
     if (muzzleW && i < 3) {                                        // kendi mermi izimiz (namludan isabet noktasına)
       const hitPt = th && (!wh || th.distance < wh.distance) ? th.point : wh ? wh.point : ray.ray.at(80, new THREE.Vector3());
       tracer(muzzleW, hitPt);
@@ -721,9 +716,9 @@ function useAbility(slot) {
   const d = { slot, cid: ++castId, ox: P.pos.x, oy: def.kind === 'proj' ? P.pos.y + 1.6 : P.pos.y, oz: P.pos.z, dx: tmpV.x, dy: tmpV.y, dz: tmpV.z };
   if (def.kind === 'place') {
     ray.setFromCamera({ x: 0, y: 0 }, cam); ray.far = def.range;
-    const h = ray.intersectObjects(MapGen.meshes, false)[0];
+    const h = MapGen.cast(ray);
     const pt = h ? h.point : cam.position.clone().addScaledVector(tmpV, def.range);
-    d.tx = pt.x; d.ty = Math.max(0, pt.y); d.tz = pt.z;
+    d.tx = pt.x; d.ty = pt.y; d.tz = pt.z;
   }
   if (slot === 'E' && P.agent === 'sage') {
     ray.setFromCamera({ x: 0, y: 0 }, cam); ray.far = 35;
@@ -802,9 +797,9 @@ function updProjs(dt) {
       p.vy -= p.pr.grav * dt;
       pos.x += p.vx * dt; pos.y += p.vy * dt; pos.z += p.vz * dt;
       let hit = p.age >= p.pr.fuse;
-      if (pos.y <= .12) { pos.y = .12; hit = true; }
-      else if (MapGen.boxes.some(b => b.containsPoint(pos)) || MapGen.dyn.some(d => d.box.containsPoint(pos))) { pos.copy(prev); hit = true; }
-      else if (pos.y < (MapGen.rampH(pos.x, pos.z) ?? -1)) { pos.copy(prev); hit = true; }
+      const sh = MapGen.segHit(prev, pos);
+      if (sh) { pos.copy(sh.point).addScaledVector(sh.normal, .12); hit = true; }
+      else if (pos.y < MapGen.killY) { pos.copy(prev); hit = true; }
       if (hit) {
         p.vx = p.vy = p.vz = 0;
         if (p.mine && !p.sent) { p.sent = true; Net.emit('abilityDetonate', { id, x: pos.x, y: pos.y, z: pos.z, nx: 0, ny: 1, nz: 0 }); }
@@ -1007,7 +1002,7 @@ function start() {
 function spawn() {
   reloading = 0; recoilAcc = 0;
   const sp = MapGen.spawn(myTeam, P.idx || 0);
-  P.pos.set(sp.x, 0, sp.z);
+  P.pos.set(sp.x, sp.y, sp.z);
   P.yaw = sp.yaw;
   P.pitch = 0;
   P.vel.set(0, 0, 0);
@@ -1562,6 +1557,7 @@ let pingMs = null;
     hud();
     spectate(dt);
     sky.position.copy(cam.position);
+    MapGen.follow(P.pos);
     mmT += dt;
     if (mmT > .05) {                                              // mini harita ~20 Hz
       mmT = 0;
