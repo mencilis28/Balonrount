@@ -19,6 +19,8 @@ const ASCENT = {
   mapCastsShadow: false,       // harita gölge atmasın (performans); karakterler haritaya gölge düşürür
   // Çarpışmaya girmeyen süs/ince nesneler (mesh/düğüm/malzeme adı)
   noCollide: /Foliage|Grass|Plant|Wires|Papers?|Decal|Puddle|Candle|Flag|Cloth|Rope|Rainpipe|Plushie|Pot_|Rubble|Gravel|Trash|Painting|Spoon|Bottle|Fruit|Sconce|Lamp|Camera|Antenna|Satellite|Hanging|Tree|Glass|Blocker|Collision|Light_|LightFixture|Fish/i,
+  // Basılan yüzeyler (mesh/düğüm adı): noCollide'dan muaf
+  floor: /^(?!.*(Papers|Plant_|TrashGround)).*(Ground|Floor(?!er)|Shell_|Stair|TreeRoom_)/i,
   // Hiç çizilmeyen/çarpışmayan yardımcı malzemeler
   skip: /EnvCollision|LightBlocker/i,
   // Oyuncu zemin yüksekliği ipuçları (GLB düğüm konumlarından) ve spawn noktaları [x,z] (ham GLB koordinatı)
@@ -119,7 +121,8 @@ const MapGen = {
       if (!ic) return;
       bb.setFromObject(o); bb.getSize(size); bb.getCenter(ctr);
       const nm = fullName(o) + (m.name || '');
-      const collide = Math.max(size.x, size.y, size.z) >= ASCENT.minCollideSize && !ASCENT.noCollide.test(nm);
+      const floor = ASCENT.floor.test(fullName(o));             // zemin parçaları her zaman çarpışır (malzeme adı 'Grass' vb. olsa da)
+      const collide = floor || (Math.max(size.x, size.y, size.z) >= ASCENT.minCollideSize && !ASCENT.noCollide.test(nm));
       const key = Math.floor(ctr.x / CH) + ',' + Math.floor(ctr.z / CH);
       let c = chunks.get(key); if (!c) chunks.set(key, c = { vc: 0, ic: 0, items: [] });
       const it = { o, m, pc, ic, collide, vo: c.vc, io: c.ic };
