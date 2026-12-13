@@ -7,9 +7,9 @@
   panel.style.cssText = 'position:fixed;left:16px;top:40%;z-index:9999;display:none;min-width:220px;padding:12px 14px;background:rgba(15,25,35,.92);border-left:3px solid #ff4655;color:#ece8e1;font:14px/1.9 system-ui,sans-serif;pointer-events:none';
   document.body.appendChild(panel);
   const draw = () => {
-    panel.innerHTML = '<b>Test menüsü</b>' + items.map(([k, n], i) =>
+    panel.innerHTML = '<b>Test menüsü v3</b>' + items.map(([k, n], i) =>
       `<div>${i + 1}. ${n}: <b style="color:${C[k] ? '#3ddca0' : '#8b978f'}">${C[k] ? 'açık' : 'kapalı'}</b></div>`).join('') +
-      `<small>mod: ${mode === 'on' ? 'çevrimiçi' : 'pratik (ulti/yetenek yok)'} | düşman: ${seen} | sunucu: ${Date.now() - okAt < 3000 ? 'hile alındı' : 'yanıt yok'}</small>`;
+      `<small>konum: ${P.pos.x.toFixed(1)}, ${P.pos.y.toFixed(1)}, ${P.pos.z.toFixed(1)}<br>mod: ${mode === 'on' ? 'çevrimiçi' : 'pratik (ulti/yetenek yok)'} | düşman: ${seen} | sunucu: ${Date.now() - okAt < 3000 ? 'hile alındı' : 'yanıt yok'}</small>`;
   };
   let used = false, okAt = 0, seen = 0, hooked = null;
   const send = () => {
