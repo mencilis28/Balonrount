@@ -874,6 +874,23 @@ function updUltTimers(dt) {
 }
 const abLeft = k => { const d = abSnap.d; return d && d[k] ? Math.max(0, d[k].cd - (performance.now() - abSnap.t0) / 1000) : 0; };
 
+// Nişangâhın baktığı nokta (en fazla range metre)
+function aimPoint(range) {
+  ray.setFromCamera({ x: 0, y: 0 }, cam); ray.far = range;
+  const h = MapGen.cast(ray);
+  return h ? h.point.clone() : cam.position.clone().addScaledVector(tmpV, range);
+}
+// Sabit hızlı, yerçekimli atış için hedefi vuran fırlatma açısı: {dir, t}
+function ballistic(o, T, v, g) {
+  const hx = T.x - o.x, hz = T.z - o.z, H = T.y - o.y, D = Math.hypot(hx, hz);
+  if (D < .05) { const l = Math.hypot(H, D) || 1; return { dir: [hx / l, H / l, hz / l], t: l / v }; }
+  const v2 = v * v, disc = v2 * v2 - g * (g * D * D + 2 * H * v2);
+  const th = disc >= 0 ? Math.atan((v2 - Math.sqrt(disc)) / (g * D)) : Math.atan(v2 / (g * D));
+  const c = Math.cos(th);
+  return { dir: [hx / D * c, Math.sin(th), hz / D * c], t: D / (v * c) };
+}
+const aimT = Object.create(null);
+
 function useAbility(slot) {
   if (!playing || buyOpen || escOpen) return;
   if (mode !== 'on') { feed('Yetenekler yalnızca çevrimiçi modda'); return; }
@@ -883,6 +900,17 @@ function useAbility(slot) {
   if (!P.alive && !(P.agent === 'clove' && slot === 'E')) return;
   cam.getWorldDirection(tmpV);
   const d = { slot, cid: ++castId, ox: P.pos.x, oy: def.kind === 'proj' ? P.pos.y + 1.6 : P.pos.y, oz: P.pos.z, dx: tmpV.x, dy: tmpV.y, dz: tmpV.z };
+  if (def.kind === 'proj') {                     // atılan yetenek nişan noktasına gider
+    const o = { x: d.ox, y: d.oy, z: d.oz }, T = aimPoint(def.proj.speed * def.proj.fuse);
+    const b = ballistic(o, T, def.proj.speed, def.proj.grav);
+    d.dx = b.dir[0]; d.dy = b.dir[1]; d.dz = b.dir[2]; aimT[d.cid] = b.t;
+  }
+  if (def.kind === 'wall') {                     // duvar nişan noktasındaki zemine kurulur
+    const T = aimPoint(30);
+    ray.set(new THREE.Vector3(T.x, T.y + .6, T.z), new THREE.Vector3(0, -1, 0)); ray.far = 20;
+    const g = MapGen.cast(ray);
+    d.tx = T.x; d.ty = g ? g.point.y : T.y; d.tz = T.z;
+  }
   if (def.kind === 'place') {
     ray.setFromCamera({ x: 0, y: 0 }, cam); ray.far = def.range;
     const h = MapGen.cast(ray);
@@ -918,7 +946,7 @@ function onAbility(ev) {
     const pr = def.proj;
     const m = new THREE.Mesh(new THREE.SphereGeometry(.12, 8, 6), new THREE.MeshBasicMaterial({ color: AGENTS[ev.agent].color }));
     m.position.set(ev.ox, ev.oy, ev.oz); scene.add(m);
-    projs[ev.id] = { m, pr, mine, age: 0, sent: false, vx: ev.dx * pr.speed, vy: ev.dy * pr.speed, vz: ev.dz * pr.speed };
+    projs[ev.id] = { m, pr, mine, age: 0, sent: false, tt: mine && aimT[ev.client] ? aimT[ev.client] : 0, vx: ev.dx * pr.speed, vy: ev.dy * pr.speed, vz: ev.dz * pr.speed };
   } else if (ev.kind === 'wall') {
     const g = ev.geo, z = def.zone;
     let m;
@@ -973,7 +1001,7 @@ function updProjs(dt) {
       const prev = pos.clone();
       p.vy -= p.pr.grav * dt;
       pos.x += p.vx * dt; pos.y += p.vy * dt; pos.z += p.vz * dt;
-      let hit = p.age >= p.pr.fuse;
+      let hit = p.age >= (p.tt > 0 ? Math.min(p.pr.fuse, p.tt) : p.pr.fuse);
       const sh = MapGen.segHit(prev, pos);
       if (sh) { pos.copy(sh.point).addScaledVector(sh.normal, .12); hit = true; }
       else if (pos.y < MapGen.killY) { pos.copy(prev); hit = true; }
