@@ -30,7 +30,7 @@
         Q: { name: 'Curveball', kind: 'proj', max: 2, start: 2, cd: 1.2, proj: { speed: 18, grav: 6, curve: 8, fuse: .85, delay: 0 }, zone: { type: 'flash', r: 40, dur: .4 } },
         E: { name: 'Hot Hands', kind: 'proj', max: 1, start: 1, cd: 1.2, proj: { speed: 22, grav: 12, fuse: 2.2, delay: 0 }, zone: { type: 'fire', r: 4.2, dur: 7, dps: 30, heal: 15 } },
         C: { name: 'Blaze', kind: 'wall', max: 1, start: 1, cd: 1, zone: { type: 'firewall', len: 11, w: 1.4, h: 2.6, dur: 7, dps: 40, heal: 20 } },
-        X: { name: 'Run It Back', kind: 'self', ult: true, cd: .5, dur: 10 }
+        X: { name: 'Run It Back', kind: 'self', ult: true, cd: .5, dur: 20 }
       }
     },
     reyna: {
@@ -151,18 +151,18 @@
   const ABIL = {
     newId(prefix) { return (prefix || 'a') + (seq++); },
     // Yatay duvarlar (Blaze: ileri uzanan çizgi, Barrier: eksene hizalı kalın duvar)
-    wallGeom(def, ox, oy, oz, dx, dz) {
+    wallGeom(def, ox, oy, oz, dx, dz, pt) {   // pt: ox/oy/oz nişan noktası (zemin)
       const z = def.zone; let h = norm(dx, 0, dz);
       if (!isFinite(h[0]) || (Math.abs(dx) + Math.abs(dz) < 1e-6)) h = [0, 0, -1];
       if (z.type === 'firewall') {
-        const x0 = ox + h[0] * 1.8, z0 = oz + h[2] * 1.8;
+        const off = pt ? 0 : 1.8, x0 = ox + h[0] * off, z0 = oz + h[2] * off;
         return { x0, z0, x1: x0 + h[0] * z.len, z1: z0 + h[2] * z.len, y: oy, w: z.w, h: z.h };
       }
       // barrier: baskın eksene hizala
       const alongX = Math.abs(h[2]) >= Math.abs(h[0]);          // oyuncu z yönüne bakıyorsa duvar x boyunca uzanır
-      const cx = ox + (alongX ? 0 : Math.sign(h[0]) * 4.5), cz = oz + (alongX ? Math.sign(h[2]) * 4.5 : 0);
+      const cx = ox + (pt ? 0 : alongX ? 0 : Math.sign(h[0]) * 4.5), cz = oz + (pt ? 0 : alongX ? Math.sign(h[2]) * 4.5 : 0);
       const hx = alongX ? z.len / 2 : z.thick / 2, hz = alongX ? z.thick / 2 : z.len / 2;
-      return { x0: cx - hx, z0: cz - hz, x1: cx + hx, z1: cz + hz, y: Math.max(0, oy), h: z.h };
+      return { x0: cx - hx, z0: cz - hz, x1: cx + hx, z1: cz + hz, y: oy, h: z.h };
     },
     // Yetenek kullanım olayı (sunucu doğruladıktan sonra herkese yayınlanır)
     castEvent(agent, slot, caster, team, o, d, extra) {
@@ -171,7 +171,10 @@
         id: ABIL.newId('i'), caster, team, agent, slot, aid: agent + '_' + slot, kind: def.kind,
         ox: o[0], oy: o[1], oz: o[2], dx: d[0], dy: d[1], dz: d[2]
       }, extra || {});
-      if (def.kind === 'wall') ev.geo = ABIL.wallGeom(def, o[0], o[1], o[2], d[0], d[2]);
+      if (def.kind === 'wall') {
+        const pt = extra && extra.tx != null;
+        ev.geo = pt ? ABIL.wallGeom(def, extra.tx, extra.ty, extra.tz, d[0], d[2], true) : ABIL.wallGeom(def, o[0], o[1], o[2], d[0], d[2]);
+      }
       return ev;
     },
     // Fırlatma çözülünce (patlama/yapışma) herkese gönderilen alan olayı
