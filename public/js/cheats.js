@@ -9,10 +9,14 @@
   const draw = () => {
     panel.innerHTML = '<b>Test menüsü</b>' + items.map(([k, n], i) =>
       `<div>${i + 1}. ${n}: <b style="color:${C[k] ? '#3ddca0' : '#8b978f'}">${C[k] ? 'açık' : 'kapalı'}</b></div>`).join('') +
-      '<small>Ulti ve yetenek: çevrimiçi</small>';
+      `<small>mod: ${mode === 'on' ? 'çevrimiçi' : 'pratik (ulti/yetenek yok)'} | düşman: ${seen} | sunucu: ${Date.now() - okAt < 3000 ? 'hile alındı' : 'yanıt yok'}</small>`;
   };
-  let used = false;
-  const send = () => { if (used && mode === 'on') Net.emit('cheat', { ult: C.ult, ab: C.ab }); };
+  let used = false, okAt = 0, seen = 0, hooked = null;
+  const send = () => {
+    if (Net.s && hooked !== Net.s) { hooked = Net.s; hooked.on('cheatOk', () => { okAt = Date.now(); }); }
+    if (used && mode === 'on') Net.emit('cheat', { ult: C.ult, ab: C.ab });
+    if (panel.style.display !== 'none') draw();
+  };
   setInterval(send, 1000);   // odaya sonradan girilirse de sunucu öğrensin
 
   addEventListener('keydown', e => {
@@ -41,6 +45,7 @@
         box.position.set(g.position.x, g.position.y + .9, g.position.z); box.visible = true; n++;
       }
     }
+    seen = n;
     for (; n < pool.length; n++) pool[n].visible = false;
   })();
 })();

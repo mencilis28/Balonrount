@@ -682,7 +682,7 @@ io.on('connection', s => {
   });
   on('cheat', d => {
     const p = r && r.players[s.id];
-    if (CHEATS && p && d) p.cheat = { ult: !!d.ult, ab: !!d.ab };
+    if (CHEATS && p && d) { p.cheat = { ult: !!d.ult, ab: !!d.ab }; s.emit('cheatOk'); }
   });
   on('abilityDetonate', d => {
     const p = r && r.players[s.id];

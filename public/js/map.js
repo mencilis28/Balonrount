@@ -20,7 +20,7 @@ const ASCENT = {
   // Çarpışmaya girmeyen süs/ince nesneler (mesh/düğüm/malzeme adı)
   noCollide: /Foliage|Grass|Plant|Wires|Papers?|Decal|Puddle|Candle|Flag|Cloth|Rope|Rainpipe|Plushie|Pot_|Rubble|Gravel|Trash|Painting|Spoon|Bottle|Fruit|Sconce|Lamp|Camera|Antenna|Satellite|Hanging|Tree|Glass|Blocker|Collision|Light_|LightFixture|Fish/i,
   // Basılan yüzeyler (mesh/düğüm adı): noCollide'dan muaf
-  floor: /^(?!.*(Papers|Plant_|TrashGround)).*(Ground|Floor(?!er)|Shell_|Stair|TreeRoom_)/i,
+  floor: /^(?!.*(Papers|Plant_|TrashGround)).*(Ground|Floor(?!er)|Shell_|Stair|Ramp|TreeRoom_)/i,
   // Hiç çizilmeyen/çarpışmayan yardımcı malzemeler
   skip: /EnvCollision|LightBlocker/i,
   // Oyuncu zemin yüksekliği ipuçları (GLB düğüm konumlarından) ve spawn noktaları [x,z] (ham GLB koordinatı)
