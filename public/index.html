@@ -61,7 +61,7 @@
 
 <!-- HUD -->
 <div id="hud" class="hide">
-  <canvas id="mm"></canvas><div id="dirInd"><i></i></div><div id="vig"></div>
+  <div id="clickHint" class="hide"><b>▶ OYUNA TIKLA</b><span>WASD hareket · Shift yavaş · Boşluk zıpla · R şarjör · B market · Q E C X yetenek · F spike · 1 2 3 silah · Tab skor</span></div><canvas id="mm"></canvas><div id="dirInd"><i></i></div><div id="vig"></div>
   <div id="top">
     <span id="rn">1/11</span>
     <span id="tm">0:00</span>
@@ -97,6 +97,8 @@
       <div class="opt-row"><span>Ana Ses</span><b id="vVol">75%</b></div>
       <input id="rVol" type="range" min="0" max="100" step="1" value="75">
       <label class="chk-row"><input id="cMute" type="checkbox"><span>Sessiz</span></label>
+      <h3>PRATİK</h3>
+      <label class="chk-row"><input id="cBots" type="checkbox" checked><span>Botlar ateş etsin</span></label>
 
       <h3>GRAFİK</h3>
       <div class="qrow"><button class="btn-alt qbtn" data-q="low">DÜŞÜK</button><button class="btn-alt qbtn" data-q="med">ORTA</button><button class="btn-alt qbtn" data-q="high">YÜKSEK</button></div>
@@ -172,10 +174,20 @@
   <button onclick="location.reload()">MENÜ / YENİDEN</button>
 </div>
 
-<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/GLTFLoader.js"></script>
+<script>
+/* Tanı bandı: betik yüklenemezse ya da çalışma hatası olursa ekranda gösterir */
+addEventListener('error', function (e) {
+  var t = e.target, msg = t && t.src ? 'YÜKLENEMEDİ: ' + t.src : (e.filename || '').split('/').pop() + ':' + e.lineno + ' ' + e.message;
+  var b = document.getElementById('errBanner');
+  if (!b) { b = document.createElement('div'); b.id = 'errBanner'; (document.body || document.documentElement).appendChild(b); }
+  b.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:99;background:#7a0010;color:#fff;font:12px monospace;padding:6px 10px;white-space:pre-wrap;max-height:30vh;overflow:auto;pointer-events:none';
+  b.textContent += msg + '\n';
+}, true);
+</script>
+<script src="vendor/three.min.js"></script>
+<script src="vendor/GLTFLoader.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/utils/SkeletonUtils.js"></script>
+<script src="vendor/SkeletonUtils.js"></script>
 <script src="/socket.io/socket.io.js" onerror="window.io=null"></script>
 <script src="js/weapons.js"></script>
 <script src="js/agents.js"></script>

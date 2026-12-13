@@ -136,6 +136,15 @@ let playing = false, locked = false, buyOpen = false, escOpen = false, skipLockE
 let phase = 'live', timer = 105, round = 1, scores = { A: 0, B: 0 };
 let myTeam = 'A', myId = null, gameOver = false;
 
+let errCount = 0;
+function reportErr(e) {                                           // hata ekranda görünür; konsola da yazılır
+  console.error(e);
+  if (errCount++ > 4) return;
+  const b = document.getElementById('errBanner') || Object.assign(document.body.appendChild(document.createElement('div')), { id: 'errBanner' });
+  b.style.cssText = 'position:fixed;left:0;right:0;bottom:0;z-index:99;background:#7a0010;color:#fff;font:12px monospace;padding:6px 10px;white-space:pre-wrap;max-height:30vh;overflow:auto;pointer-events:none';
+  b.textContent += (e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : String(e)) + '\n';
+}
+
 const CFG = {
   sens: .0022,
   chLen: 8,
@@ -144,7 +153,7 @@ const CFG = {
   chColor: '#00ff00',
   chDot: false,
   chDyn: true,
-  quality: 'med', gfx: null, fps: false, vol: .75, mute: false
+  quality: 'med', gfx: null, fps: false, vol: .75, mute: false, botsShoot: true
 };
 try { Object.assign(CFG, JSON.parse(localStorage.getItem('br_cfg') || '{}')); } catch (e) { /* depolama kapalı olabilir */ }
 sanitizeGfx();
@@ -168,7 +177,7 @@ function applyCrosshair() {
    Oyun durumundan bağımsız: her karede (menü/lobi dahil) render'dan SONRA sayılır, 500 ms'de bir ortalama alınır.
    Kapalıyken de ölçülür; açıldığı an güncel değeri gösterir (eski ortalama/bayat sayı yok). F3 ile aç/kapa. */
 const FPS = {
-  n: 0, t0: performance.now(), last: 0, worst: 0, val: 0, ms: 0, low: 0,
+  n: 0, t0: performance.now(), last: 0, worst: 0, val: 0, ms: 0, low: 0, slow: 0,
   tick(now) {
     this.n++;
     if (this.last) this.worst = Math.max(this.worst, now - this.last);
@@ -177,6 +186,12 @@ const FPS = {
     if (span < 500) return;
     this.val = this.n * 1000 / span; this.ms = span / this.n; this.low = this.worst ? 1000 / this.worst : this.val;
     this.n = 0; this.t0 = now; this.worst = 0;
+    if (typeof playing !== 'undefined' && playing && this.val < 28) {                 // otomatik kalite düşürme (3 sn üst üste)
+      if (++this.slow >= 6 && CFG.quality !== 'low') {
+        Object.assign(CFG.gfx, GFX_PRESETS[CFG.quality === 'high' ? 'med' : 'low']); applyGfx(); saveCFG(); this.slow = 0;
+        if (typeof feed === 'function') feed('FPS düşük: grafik kalitesi düşürüldü');
+      }
+    } else this.slow = 0;
     if (CFG.fps) this.draw();
   },
   draw() {
@@ -207,7 +222,7 @@ function syncSettings() {
   $('cColor').value = CFG.chColor;
   $('cDot').checked = !!CFG.chDot;
   $('cDyn').checked = !!CFG.chDyn;
-  $('cMute').checked = !!CFG.mute; $('cFps').checked = !!CFG.fps; show('fps', !!CFG.fps);
+  $('cBots').checked = !!CFG.botsShoot; $('cMute').checked = !!CFG.mute; $('cFps').checked = !!CFG.fps; show('fps', !!CFG.fps);
   syncGfxUI();
   $('rVol').value = Math.round(PA.audio.getVolume() * 100);
   $('vVol').textContent = Math.round(PA.audio.getVolume() * 100) + '%';
@@ -222,6 +237,7 @@ function initEscMenu() {
   $('rRes').oninput = e => { CFG.gfx.res = +e.target.value; applyGfx(); saveSoon(); };
   $('rDist').oninput = e => { CFG.gfx.dist = +e.target.value; applyGfx(); saveSoon(); };
   $('rFov').oninput = e => { CFG.gfx.fov = +e.target.value; applyGfx(); saveSoon(); };
+  $('cBots').onchange = e => { CFG.botsShoot = e.target.checked; saveCFG(); };
   $('cLights').onchange = e => setG('lights', e.target.checked);
   $('cFx').onchange = e => setG('fx', e.target.checked);
   $('cFps').onchange = e => setFps(e.target.checked);
@@ -461,8 +477,34 @@ function updBots(t, dt) {
     const dx = b.moves ? Math.sin(t + b.ph) * 4 : 0;
     b.g.position.set(b.x + dx, b.g.position.y, b.z);
     const dist = Math.hypot(b.g.position.x - P.pos.x, b.g.position.z - P.pos.z);
+    if (!b.dead && dist < 60) {                                    // oyuncuya doğru yumuşakça dön (uzaktakilerle aynı yaw kuralı)
+      let da = Math.atan2(-(P.pos.x - b.g.position.x), -(P.pos.z - b.g.position.z)) - b.g.rotation.y;
+      da = Math.atan2(Math.sin(da), Math.cos(da));
+      b.g.rotation.y += da * Math.min(1, dt * 6);
+    }
+    if (CFG.botsShoot && !b.dead && P.alive && dist < 45 && (b.cd = (b.cd === undefined ? 1 + Math.random() * 1.5 : b.cd) - dt) <= 0) botShoot(b, dist);
     PA.animateAgent(b.g, dt, animSt(b.dead ? 'dead' : (b.moves && dist > 3 ? 'walk' : 'idle')));
   });
+}
+
+const botRay = new THREE.Raycaster(), _bf = new THREE.Vector3(), _bt = new THREE.Vector3();
+function botShoot(b, dist) {                                       // pratik botu: görüş hattı varsa mesafeye bağlı isabetle ateş eder
+  b.cd = .7 + Math.random() * .8;
+  _bf.set(b.g.position.x, b.g.position.y + 1.5, b.g.position.z); _bt.set(P.pos.x, P.pos.y + 1.2, P.pos.z);
+  const dir = _bt.clone().sub(_bf), len = dir.length(); dir.normalize();
+  botRay.set(_bf, dir); botRay.far = len;
+  const wall = MapGen.cast(botRay);                                // Ascent: TriGrid + dinamik mesh'ler
+  if (wall && wall.distance < len - .3) { b.cd = .25; return; }    // duvar arkası: ateş yok
+  PA.audio.shot('vandal', Math.max(.15, 1 - dist / 45));
+  tracer(_bf.clone(), _bt.clone());
+  if (Math.random() > Math.max(.12, .62 - dist / 80)) return;      // ıskaladı
+  let dmg = 11;
+  if (P.armor > 0) { const ab = Math.min(P.armor, dmg * .66); P.armor -= ab; dmg -= ab; }
+  P.hp -= dmg; PA.audio.hurt(); flash(); hurtDirPos(b.g.position.x, b.g.position.z);
+  if (P.hp <= 0) {
+    P.hp = 0; P.alive = false; P.d++; mouseDown = false; $('msg').textContent = 'ÖLDÜN — 3 sn içinde yeniden doğuyorsun';
+    setTimeout(() => { if (mode !== 'off') return; P.hp = 100; P.armor = 0; P.alive = true; spawn(); $('msg').textContent = ''; }, 3000);
+  }
 }
 
 const feedEl = document.createElement('div');
@@ -476,9 +518,9 @@ function feed(t) {
 }
 
 let dirT = 0;
-function hurtDir(id) {                                           // saldıranın dünyadaki yönü -> ekran dönüşü
-  const rr = remotes[id]; if (!rr || !rr.init) return;
-  const rel = Math.atan2(-(rr.g.position.x - P.pos.x), -(rr.g.position.z - P.pos.z)) - P.yaw;
+function hurtDir(id) { const rr = remotes[id]; if (rr && rr.init) hurtDirPos(rr.g.position.x, rr.g.position.z); }
+function hurtDirPos(x, z) {                                       // saldıranın dünyadaki yönü -> ekran dönüşü
+  const rel = Math.atan2(-(x - P.pos.x), -(z - P.pos.z)) - P.yaw;
   const el = $('dirInd'); el.style.transition = 'none'; el.style.transform = `rotate(${-rel}rad)`; el.style.opacity = 1;
   clearTimeout(dirT); dirT = setTimeout(() => { el.style.transition = 'opacity .6s ease-out'; el.style.opacity = 0; }, 350);
 }
@@ -1494,7 +1536,21 @@ function spectate(dt) {
 }
 
 let last = performance.now(), netT = 0, mmT = 0, lastFrame = 0;
-let pingMs = null;
+let pingMs = null, hintOn = false, ctxLost = false;
+renderer.domElement.addEventListener('webglcontextlost', e => {   // GPU sıfırlanırsa oyun donmasın, toparlansın
+  e.preventDefault(); ctxLost = true; reportErr('GPU bağlamı kayboldu — otomatik toparlanıyor…');
+}, false);
+renderer.domElement.addEventListener('webglcontextrestored', () => {
+  ctxLost = false; Object.assign(CFG.gfx, GFX_PRESETS.low); applyGfx(); saveCFG();   // güvenli tarafta kal: düşük kalite
+  const b = document.getElementById('errBanner'); if (b) b.textContent = '';
+  feed('Grafik toparlandı (kalite düşürüldü)');
+}, false);
+// cheats.js için: main.js kapalı bir kapsamda olduğu için gerekenleri dışarı açar
+window.TestAPI = {
+  P, scene, bots, remotes,
+  get mode() { return mode; }, get playing() { return playing; }, get myTeam() { return myTeam; }
+};
+
 (function loop(now) {
   requestAnimationFrame(loop);
   const cap = CFG.gfx.fpsCap;                                    // FPS sınırı: fazla kareleri atla
@@ -1505,6 +1561,9 @@ let pingMs = null;
   }
   const dt = Math.min(.05, (now - last) / 1000);
   last = now;
+  if (ctxLost) return;
+  const needClick = playing && !gameOver && !locked && !escOpen && !buyOpen;   // fare kilidi yoksa girdi çalışmaz: kullanıcıyı uyar
+  if (needClick !== hintOn) { hintOn = needClick; show('clickHint', needClick); }
 
   if (playing && !gameOver) {
     physics(dt);
