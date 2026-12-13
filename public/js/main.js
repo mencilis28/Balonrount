@@ -1495,6 +1495,12 @@ function spectate(dt) {
 
 let last = performance.now(), netT = 0, mmT = 0, lastFrame = 0;
 let pingMs = null;
+// cheats.js için: main.js kapalı bir kapsamda olduğu için gerekenleri dışarı açar
+window.TestAPI = {
+  P, scene, bots, remotes,
+  get mode() { return mode; }, get playing() { return playing; }, get myTeam() { return myTeam; }
+};
+
 (function loop(now) {
   requestAnimationFrame(loop);
   const cap = CFG.gfx.fpsCap;                                    // FPS sınırı: fazla kareleri atla
