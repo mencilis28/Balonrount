@@ -63,6 +63,19 @@ function removeRoom(r) {
 const inv = p => ({ credits: p.credits, primary: p.primary, side: p.side, armor: Math.round(p.armor) });
 const sendInv = p => toP(p, 'inv', inv(p));
 const sendAb = p => toP(p, 'ab', p.ab.snap());
+
+// Test hileleri (yayınlamadan önce sil)
+const CHEATS = true;
+function refill(p) {
+  if (!CHEATS || !p.cheat) return false;
+  const a = p.ab; let changed = false;
+  if (p.cheat.ult && (a.pts < a.cost || a.xcd > 0)) { a.pts = a.cost; a.xcd = 0; changed = true; }
+  if (p.cheat.ab) for (const k of ['Q', 'E', 'C']) {
+    const s = a.slots[k], d = a.def(k);
+    if (s.cd > 0 || (!d.needs && s.c < d.max)) { s.cd = 0; if (!d.needs) s.c = d.max; changed = true; }
+  }
+  return changed;
+}
 function credit(p, amt) {
   p.credits = Math.max(0, Math.min(ECON.MAX_CREDITS, p.credits + amt));
   sendInv(p);
@@ -216,7 +229,7 @@ function tick(r) {
   } else if (r.phase === 'live') {
     liveTick(r, t);
   }
-  players(r).forEach(p => p.ab.tick(DT));
+  players(r).forEach(p => { p.ab.tick(DT); if (refill(p)) sendAb(p); });
   if (++r.n % 10 === 0 && r.phase !== 'roundEnd') { emit(r, 'tick', { phase: r.phase, t: rt(r), spike: spikePub(r) }); sendSpikeState(r); }
   flush(r);
 }
@@ -358,7 +371,7 @@ function castAbility(r, p, d) {
 
   // Orb gerektirenler
   let orb = null;
-  if (def.needs && !empress) {
+  if (def.needs && !empress && !(CHEATS && p.cheat && p.cheat.ab)) {
     const rg = AGENTS[p.agent].orb.range;
     orb = r.orbs.find(q => q.owner === p.id && q.until > t && Math.hypot(q.x - p.x, q.z - p.z) <= rg);
     if (!orb) return deny(p, slot, 'noorb');
@@ -383,7 +396,7 @@ function castAbility(r, p, d) {
     extra.tx = tp[0]; extra.ty = tp[1]; extra.tz = tp[2];
   }
 
-  p.ab.use(slot); sendAb(p);
+  p.ab.use(slot); refill(p); sendAb(p);
   if (orb) { r.orbs = r.orbs.filter(q => q !== orb); toP(p, 'orbGone', { id: orb.id }); }
 
   const ev = ABIL.castEvent(p.agent, slot, p.id, p.team, o, dir, extra);
@@ -666,6 +679,10 @@ io.on('connection', s => {
   on('ability', d => {
     const p = r && r.players[s.id];
     if (p && d) castAbility(r, p, d);
+  });
+  on('cheat', d => {
+    const p = r && r.players[s.id];
+    if (CHEATS && p && d) p.cheat = { ult: !!d.ult, ab: !!d.ab };
   });
   on('abilityDetonate', d => {
     const p = r && r.players[s.id];
