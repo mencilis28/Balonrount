@@ -1,5 +1,5 @@
 
-V/* cheats.js — test hile menüsü. INS: aç/kapat, menü açıkken 1/2/3: hile aç/kapat.
+/* cheats.js — test hile menüsü. INS: aç/kapat, menü açıkken 1/2/3: hile aç/kapat.
    Wallhack istemcide çalışır; ulti/yetenek çevrimiçi modda çalışır. */
 (() => {
   const G = window.TestAPI;

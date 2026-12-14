@@ -15,7 +15,7 @@ WASD hareket · Shift yavaş yürü · Boşluk zıpla · Sol tık ateş · Sağ 
 
 ## Harita: VALORANT Ascent (GLB)
 - `public/models/ascent_map.glb` (Draco), `public/js/map.js` içinde `GLTFLoader + DRACOLoader` ile yüklenir; çarpışma `public/js/collision.js` (üçgen ızgarası).
-- three.js, GLTFLoader ve SkeletonUtils **yerel** (`public/vendor/`). Draco çözücü ise varsayılan olarak jsDelivr'den gelir (`three@0.128.0`); tam çevrimdışı çalışmak için `ASCENT.dracoPath` değerini yerel bir klasöre çevir.
+- three.js, GLTFLoader ve SkeletonUtils **yerel** (`public/vendor/`). Draco çözücü de artık yerel (`public/vendor/draco/`), internet gerekmez.
 - Spawn / site / bot noktaları `ASCENT` (map.js) ve `ECON.SITES` (weapons.js) içindedir. Konsoldan doğrulama: `MapGen.spawn('A',0)`, `MapGen.botSpots()`, `MapGen.offY`.
 
 ## Ayarlar (ESC → Ayarlar)
@@ -26,3 +26,11 @@ Ses/sessiz, grafik (Düşük/Orta/Yüksek + ayrıntılı çözünürlük, mesafe
 - Sayfayı Ctrl+F5 ile yenile.
 - WebGL bağlamı kaybolursa oyun donmaz; geri gelince düşük kaliteyle devam eder.
 - Başka port: `PORT=3001 node server.js` (Windows: `set PORT=3001 && node server.js`).
+
+## Geliştirici modu
+Hile/test menüsü varsayılan olarak **kapalı**. Açmak için sunucuyu `ALLOW_CHEATS=1 node server.js` ile başlat ve oyunu `http://localhost:3000/?dev` ile aç (INS tuşu).
+
+## Pratik botları
+Botlar artık oyuncuyu görünce kısa bir reaksiyon süresi bekler, ardından yanlara kaçınarak (strafe) ateş eder.
+
+**Bot zorluğu:** ESC → Ayarlar → PRATİK bölümünden Kolay / Normal / Zor seç (hasar, isabet, ateş sıklığı ve tepki süresi değişir).

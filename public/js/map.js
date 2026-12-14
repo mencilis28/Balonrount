@@ -12,7 +12,7 @@
 const ASCENT = {
   url: 'models/ascent_map.glb',
   // Draco çözücü: three r128 ile aynı sürüm. Yerel kullanım için klasörü kopyalayıp yolu 'libs/draco/gltf/' yapın.
-  dracoPath: 'https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/libs/draco/gltf/',
+  dracoPath: 'vendor/draco/',
   scale: 1,                    // GLB metre cinsinden; farklıysa burada ayarlanır (yalnızca bilgi: XZ ölçeklenmez, bkz. README)
   chunk: 32,                   // birleştirilmiş çizim parçası boyutu (m)
   minCollideSize: .8,          // bundan küçük (en büyük kenar) süs nesneleri çarpışmaya girmez

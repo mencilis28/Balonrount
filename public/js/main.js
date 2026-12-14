@@ -153,8 +153,10 @@ const CFG = {
   chColor: '#00ff00',
   chDot: false,
   chDyn: true,
-  quality: 'med', gfx: null, fps: false, vol: .75, mute: false, botsShoot: true
+  quality: 'med', gfx: null, fps: false, vol: .75, mute: false, botsShoot: true, botLvl: 1
 };
+const BOT_LVL = [{ n: 'KOLAY', dmg: .6, acc: .65, cd: 1.4, react: 1.5 }, { n: 'NORMAL', dmg: 1, acc: 1, cd: 1, react: 1 }, { n: 'ZOR', dmg: 1.4, acc: 1.35, cd: .7, react: .5 }];
+const botLvl = () => BOT_LVL[CFG.botLvl] || BOT_LVL[1];
 try { Object.assign(CFG, JSON.parse(localStorage.getItem('br_cfg') || '{}')); } catch (e) { /* depolama kapalı olabilir */ }
 sanitizeGfx();
 PA.audio.setVolume(CFG.vol); PA.audio.setMuted(CFG.mute);
@@ -229,6 +231,7 @@ function syncSettings() {
   applyCrosshair();
 }
 
+function syncBotLvl() { document.querySelectorAll('.bbtn').forEach(b => b.classList.toggle('on', +b.dataset.l === CFG.botLvl)); }
 function initEscMenu() {
   const setG = (k, v) => { CFG.gfx[k] = v; applyGfx(); saveCFG(); };           // anında uygula + kalıcı yaz
   document.querySelectorAll('.qbtn').forEach(b => { b.onclick = () => { Object.assign(CFG.gfx, GFX_PRESETS[b.dataset.q]); applyGfx(); saveCFG(); }; });
@@ -237,6 +240,8 @@ function initEscMenu() {
   $('rRes').oninput = e => { CFG.gfx.res = +e.target.value; applyGfx(); saveSoon(); };
   $('rDist').oninput = e => { CFG.gfx.dist = +e.target.value; applyGfx(); saveSoon(); };
   $('rFov').oninput = e => { CFG.gfx.fov = +e.target.value; applyGfx(); saveSoon(); };
+  document.querySelectorAll('.bbtn').forEach(b => { b.onclick = () => { CFG.botLvl = +b.dataset.l; syncBotLvl(); saveCFG(); }; });
+  syncBotLvl();
   $('cBots').onchange = e => { CFG.botsShoot = e.target.checked; saveCFG(); };
   $('cLights').onchange = e => setG('lights', e.target.checked);
   $('cFx').onchange = e => setG('fx', e.target.checked);
@@ -475,13 +480,17 @@ function updBots(t, dt) {
       b.g.position.y = b.y;
     }
     const dx = b.moves ? Math.sin(t + b.ph) * 4 : 0;
-    b.g.position.set(b.x + dx, b.g.position.y, b.z);
+    let sx = 0, sz = 0;                                            // oyuncuyu görünce yanal kaçınma (strafe)
+    if (b.alert && !b.dead && b.moves) { const k = Math.sin(t * 2.2 + b.ph * 3) * 1.6; sx = Math.cos(b.g.rotation.y) * k; sz = -Math.sin(b.g.rotation.y) * k; }
+    b.g.position.set(b.x + dx + sx, b.g.position.y, b.z + sz);
     const dist = Math.hypot(b.g.position.x - P.pos.x, b.g.position.z - P.pos.z);
     if (!b.dead && dist < 60) {                                    // oyuncuya doğru yumuşakça dön (uzaktakilerle aynı yaw kuralı)
       let da = Math.atan2(-(P.pos.x - b.g.position.x), -(P.pos.z - b.g.position.z)) - b.g.rotation.y;
       da = Math.atan2(Math.sin(da), Math.cos(da));
       b.g.rotation.y += da * Math.min(1, dt * 6);
     }
+    if (!b.dead && P.alive && dist < 45) { if (!b.alert) { b.alert = 1; b.react = performance.now() + (350 + Math.random() * 350) * botLvl().react; } } else b.alert = 0;   // reaksiyon süresi
+    if (b.alert && performance.now() < b.react) { PA.animateAgent(b.g, dt, animSt('idle')); return; }
     if (CFG.botsShoot && !b.dead && P.alive && dist < 45 && (b.cd = (b.cd === undefined ? 1 + Math.random() * 1.5 : b.cd) - dt) <= 0) botShoot(b, dist);
     PA.animateAgent(b.g, dt, animSt(b.dead ? 'dead' : (b.moves && dist > 3 ? 'walk' : 'idle')));
   });
@@ -489,7 +498,7 @@ function updBots(t, dt) {
 
 const botRay = new THREE.Raycaster(), _bf = new THREE.Vector3(), _bt = new THREE.Vector3();
 function botShoot(b, dist) {                                       // pratik botu: görüş hattı varsa mesafeye bağlı isabetle ateş eder
-  b.cd = .7 + Math.random() * .8;
+  b.cd = (.7 + Math.random() * .8) * botLvl().cd;
   _bf.set(b.g.position.x, b.g.position.y + 1.5, b.g.position.z); _bt.set(P.pos.x, P.pos.y + 1.2, P.pos.z);
   const dir = _bt.clone().sub(_bf), len = dir.length(); dir.normalize();
   botRay.set(_bf, dir); botRay.far = len;
@@ -497,8 +506,8 @@ function botShoot(b, dist) {                                       // pratik bot
   if (wall && wall.distance < len - .3) { b.cd = .25; return; }    // duvar arkası: ateş yok
   PA.audio.shot('vandal', Math.max(.15, 1 - dist / 45));
   tracer(_bf.clone(), _bt.clone());
-  if (Math.random() > Math.max(.12, .62 - dist / 80)) return;      // ıskaladı
-  let dmg = 11;
+  if (Math.random() > Math.min(.95, Math.max(.12, .62 - dist / 80) * botLvl().acc)) return;      // ıskaladı
+  let dmg = 11 * botLvl().dmg;
   if (P.armor > 0) { const ab = Math.min(P.armor, dmg * .66); P.armor -= ab; dmg -= ab; }
   P.hp -= dmg; PA.audio.hurt(); flash(); hurtDirPos(b.g.position.x, b.g.position.z);
   if (P.hp <= 0) {

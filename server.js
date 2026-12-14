@@ -65,7 +65,7 @@ const sendInv = p => toP(p, 'inv', inv(p));
 const sendAb = p => toP(p, 'ab', p.ab.snap());
 
 // Test hileleri (yayınlamadan önce sil)
-const CHEATS = true;
+const CHEATS = process.env.ALLOW_CHEATS === '1';   // yalnızca geliştirme: ALLOW_CHEATS=1 node server.js
 function refill(p) {
   if (!CHEATS || !p.cheat) return false;
   const a = p.ab; let changed = false;

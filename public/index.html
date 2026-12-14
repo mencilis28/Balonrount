@@ -98,6 +98,8 @@
       <input id="rVol" type="range" min="0" max="100" step="1" value="75">
       <label class="chk-row"><input id="cMute" type="checkbox"><span>Sessiz</span></label>
       <h3>PRATİK</h3>
+      <div class="opt-row"><span>Bot zorluğu</span></div>
+      <div class="qrow"><button class="btn-alt bbtn" data-l="0">KOLAY</button><button class="btn-alt bbtn" data-l="1">NORMAL</button><button class="btn-alt bbtn" data-l="2">ZOR</button></div>
       <label class="chk-row"><input id="cBots" type="checkbox" checked><span>Botlar ateş etsin</span></label>
 
       <h3>GRAFİK</h3>
@@ -186,7 +188,7 @@ addEventListener('error', function (e) {
 </script>
 <script src="vendor/three.min.js"></script>
 <script src="vendor/GLTFLoader.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/loaders/DRACOLoader.js"></script>
+<script src="vendor/DRACOLoader.js"></script>
 <script src="vendor/SkeletonUtils.js"></script>
 <script src="/socket.io/socket.io.js" onerror="window.io=null"></script>
 <script src="js/weapons.js"></script>
@@ -200,6 +202,6 @@ addEventListener('error', function (e) {
 <script src="js/spike.js"></script>
 <script src="js/network.js"></script>
 <script src="js/main.js"></script>
-<script src="js/cheats.js"></script>
+<script>if(/[?&]dev\b/.test(location.search)){var s=document.createElement("script");s.src="js/cheats.js";document.body.appendChild(s);}</script>
 </body>
 </html>
