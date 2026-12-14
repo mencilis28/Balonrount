@@ -375,7 +375,7 @@ const P = {
   vel: new THREE.Vector3(),
   yaw: 0, pitch: 0, hp: 100, alive: true, ground: true,
   credits: 800, primary: null, side: 'classic', cur: 'side', ammo: {},
-  k: 0, d: 0, scoped: false, armor: 0, idx: 0, nde: false, speedT: 0, speedMult: 1, dash: null, bladeT: 0,
+  k: 0, d: 0, scoped: false, armor: 0, idx: 0, nde: false, speedT: 0, speedMult: 1, dash: null, bladeT: 0, ribT: 0, empT: 0,
   agent: 'jett', ultCharge: 0, hasSpike: false
 };
 const spikeSt = { carrier: null, drop: null };          // sunucudan gelen (yalnızca takım A): taşıyıcı id / yere düşen konum
@@ -626,12 +626,12 @@ function spreadNow() {
 
 function fire() {
   const id = curId(), w = WEAPONS[id], now = performance.now() / 1000;
-  if (id === 'spike' || !P.alive || reloading || now - lastShot < w.rate || buyOpen || escOpen) return;   // Spike ateş etmez
+  if (id === 'spike' || !P.alive || reloading || now - lastShot < w.rate / (P.empT > 0 ? 1.3 : 1) || buyOpen || escOpen) return;   // Spike ateş etmez
   if (mode === 'on' && phase !== 'live') return;
   const a = w.melee ? null : ammoFor(id);
   if (a && a.mag <= 0) { PA.audio.click(); lastShot = now; return; }
   lastShot = now;
-  if (a) a.mag--;
+  if (a && !(P.empT > 0)) a.mag--;            // Empress: sınırsız mermi
   PA.audio.shot(id);
   kick = w.melee ? .15 : .06 + w.rec * 2;
   const mf = vm.userData.mf;
@@ -753,8 +753,152 @@ let castId = 0;
 const projs = Object.create(null), zonesFx = [], orbsFx = Object.create(null);
 const ZCOL = { smoke: 0xcfd8dc, fire: 0xff6a00, firewall: 0xff5a00, slow: 0x66ccff, ruse: 0xff6fb5, meddle: 0xb066ff, barrier: 0x3ddca0 };
 const fxMat = (c, o) => new THREE.MeshBasicMaterial({ color: c, transparent: true, opacity: o, depthWrite: false, side: THREE.DoubleSide });
-const disposeObj = m => { scene.remove(m); if (m.geometry) m.geometry.dispose(); if (m.material) m.material.dispose(); };
+const disposeObj = m => {
+  scene.remove(m);
+  m.traverse(o => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) { if (o.material.userData && o.material.userData.ownMap && o.material.map) o.material.map.dispose(); o.material.dispose(); }
+  });
+};
+
+/* ---- Yetenek görselleri: opak smoke / duvarlar, ulti efektleri ---- */
+const SMOKE_COL = { smoke: 0xdfe8ee, ruse: 0xf2a6d0 };
+let _smokeTex = null;
+function smokeTex() {                       // bulut dokusu (paylaşımlı, dispose edilmez)
+  if (_smokeTex) return _smokeTex;
+  const c = document.createElement('canvas'); c.width = 128; c.height = 64;
+  const g = c.getContext('2d'); g.fillStyle = '#c4c4c4'; g.fillRect(0, 0, 128, 64);
+  for (let i = 0; i < 70; i++) {
+    const x = Math.random() * 128, y = Math.random() * 64, r = 6 + Math.random() * 16, v = 150 + Math.random() * 105 | 0;
+    const gr = g.createRadialGradient(x, y, 0, x, y, r);
+    gr.addColorStop(0, `rgba(${v},${v},${v},.85)`); gr.addColorStop(1, `rgba(${v},${v},${v},0)`);
+    g.fillStyle = gr; g.fillRect(x - r, y - r, r * 2, r * 2);
+  }
+  _smokeTex = new THREE.CanvasTexture(c); _smokeTex.wrapS = THREE.RepeatWrapping;
+  return _smokeTex;
+}
+function makeFlameTex() {
+  const w = 128, h = 256, c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'), bg = g.createLinearGradient(0, h, 0, 0);
+  bg.addColorStop(0, '#ffe27a'); bg.addColorStop(.3, '#ff9a1f'); bg.addColorStop(.75, '#e8420c'); bg.addColorStop(1, '#a01e05');
+  g.fillStyle = bg; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 30; i++) {
+    const x = Math.random() * w, bw = 8 + Math.random() * 20, bh = h * (.35 + Math.random() * .6);
+    const lg = g.createLinearGradient(0, h, 0, h - bh);
+    lg.addColorStop(0, 'rgba(255,245,160,.95)'); lg.addColorStop(1, 'rgba(255,130,20,0)');
+    g.fillStyle = lg; g.beginPath(); g.moveTo(x - bw, h);
+    g.quadraticCurveTo(x - bw * .2, h - bh * .5, x, h - bh); g.quadraticCurveTo(x + bw * .2, h - bh * .5, x + bw, h); g.fill();
+  }
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+}
+function makeCrystalTex() {
+  const w = 128, h = 128, c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d'), bg = g.createLinearGradient(0, 0, w, h);
+  bg.addColorStop(0, '#1d9c78'); bg.addColorStop(.5, '#6fe9bf'); bg.addColorStop(1, '#1d9c78');
+  g.fillStyle = bg; g.fillRect(0, 0, w, h);
+  for (let i = 0; i < 22; i++) {
+    g.fillStyle = `rgba(255,255,255,${.05 + Math.random() * .16})`; g.beginPath();
+    const x = Math.random() * w, y = Math.random() * h; g.moveTo(x, y);
+    g.lineTo(x + (Math.random() - .5) * 60, y + (Math.random() - .5) * 60); g.lineTo(x + (Math.random() - .5) * 60, y + (Math.random() - .5) * 60); g.fill();
+  }
+  g.strokeStyle = 'rgba(220,255,240,.7)'; g.lineWidth = 3; g.strokeRect(1, 1, w - 2, h - 2);
+  const t = new THREE.CanvasTexture(c); t.wrapS = t.wrapT = THREE.RepeatWrapping; return t;
+}
+function addSmoke(rs) {                      // tamamen opak: içi ve arkası görünmez
+  const r = rs.r || 4, g = new THREE.Group(), base = new THREE.Color(SMOKE_COL[rs.type] || 0xdddddd), tex = smokeTex();
+  const mk = (rad, k, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(rad, 14, 10), new THREE.MeshBasicMaterial({ color: base.clone().multiplyScalar(k), map: tex, side: THREE.DoubleSide }));
+    m.position.set(x, y, z); m.rotation.set(Math.random() * 6, Math.random() * 6, 0); g.add(m); return m;
+  };
+  mk(r * .95, .92, 0, 0, 0);                 // dolu çekirdek
+  for (let i = 0; i < 14; i++) {
+    const a = Math.random() * Math.PI * 2, b = Math.acos(2 * Math.random() - 1), d = r * (.4 + Math.random() * .35);
+    mk(r * (.22 + Math.random() * .2), .8 + Math.random() * .3, Math.sin(b) * Math.cos(a) * d, Math.cos(b) * d * .8, Math.sin(b) * Math.sin(a) * d);
+  }
+  g.position.set(rs.x, rs.y + r * .55, rs.z); scene.add(g);
+  zonesFx.push({ m: g, left: rs.dur || 6, upd(z, dt) { g.rotation.y += dt * .15; if (z.left < .9) g.scale.setScalar(Math.max(.01, z.left / .9)); } });
+}
+function fxBurst(x, y, z, col, r, dur) {
+  const m = new THREE.Mesh(new THREE.SphereGeometry(1, 14, 10), fxMat(col, .6));
+  m.position.set(x, y, z); m.scale.setScalar(.2); scene.add(m);
+  zonesFx.push({ m, left: dur, tot: dur, upd(z) { const k = 1 - z.left / z.tot; m.scale.setScalar(.2 + r * k); m.material.opacity = .6 * (1 - k); } });
+}
+function fxMark(key, x, y, z, col, dur) {    // yere sabit işaret (Run It Back)
+  const g = new THREE.Group();
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(.35, .35, 5, 12, 1, true), fxMat(col, .4)); beam.position.y = 2.5; g.add(beam);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(.9, 1.1, 32), fxMat(col, .8)); ring.rotation.x = -Math.PI / 2; ring.position.y = .06; g.add(ring);
+  g.position.set(x, y, z); scene.add(g);
+  zonesFx.push({ m: g, key, left: dur, upd(zz, dt) { ring.rotation.z += dt * 2; beam.scale.x = beam.scale.z = .85 + .15 * Math.sin(performance.now() / 120); } });
+}
+function dropMark(key) { zonesFx.forEach(z => { if (z.key === key) z.left = 0; }); }
+function fxAura(id, col, dur, rad) {         // oyuncunun ayağında dönen halka
+  const m = new THREE.Mesh(new THREE.RingGeometry(rad * .8, rad, 32), fxMat(col, .6));
+  m.rotation.x = -Math.PI / 2; scene.add(m);
+  zonesFx.push({ m, left: dur, upd() {
+    const p = id === myId ? P.pos : (remotes[id] && remotes[id].g.position);
+    if (p) m.position.set(p.x, p.y + .06, p.z); m.rotation.z += .06;
+  } });
+}
+function fxRevive(ev) {                      // Sage ulti: yükselen ışık sütunu + daralan halka
+  const g = new THREE.Group();
+  const beam = new THREE.Mesh(new THREE.CylinderGeometry(.5, .5, 7, 16, 1, true), fxMat(0x3ddca0, .4)); beam.position.y = 3.5; g.add(beam);
+  const ring = new THREE.Mesh(new THREE.RingGeometry(1.4, 1.6, 32), fxMat(0x9dffd8, .8)); ring.rotation.x = -Math.PI / 2; ring.position.y = .06; g.add(ring);
+  g.position.set(ev.tx, ev.ty, ev.tz); scene.add(g);
+  zonesFx.push({ m: g, left: ev.dur, tot: ev.dur, upd(z) { const k = Math.max(0, z.left / z.tot); ring.scale.setScalar(.4 + 1.6 * k); beam.scale.set(2 - k, 1, 2 - k); } });
+}
+function screenTint(color, op, dur) {
+  const el = $('abFlash'); if (!el) return;
+  el.style.transition = 'none'; el.style.background = color; el.style.opacity = op;
+  setTimeout(() => { el.style.transition = 'opacity ' + dur + 's'; el.style.opacity = 0; }, 40);
+}
+function abilityFx(ev, def, mine) {
+  switch (ev.aid) {
+    case 'phoenix_X':
+      fxMark('rib' + ev.caster, ev.ox, ev.oy, ev.oz, 0xff8a33, ev.dur); fxBurst(ev.ox, ev.oy + 1, ev.oz, 0xffc24a, 2.5, .5);
+      if (mine) { P.ribT = ev.dur; screenTint('#ff8a33', .35, .6); }
+      break;
+    case 'reyna_X':
+      fxAura(ev.caster, 0xc04bff, ev.dur, 1.2);
+      if (mine) { P.empT = ev.dur; screenTint('#7a2bd1', .4, .8); }
+      break;
+    case 'reyna_E': {
+      const r = remotes[ev.caster];
+      if (r && r.team !== myTeam) { r.g.visible = false; r.hideT = ev.dur; }
+      if (mine) screenTint('#2d1b3f', .35, .5);
+      break;
+    }
+    case 'sage_E': fxAura(ev.targetId || ev.caster, 0x3ddca0, ev.dur, 1.0); break;
+    case 'sage_X': fxRevive(ev); break;
+    case 'clove_X': fxAura(ev.caster, 0xff6fb5, ev.dur, 1.3); if (mine) screenTint('#ff6fb5', .3, .6); break;
+    case 'jett_X': fxAura(ev.caster, 0x7fd4ff, ev.dur, 1.0); break;
+  }
+}
+function updUltTimers(dt) {
+  if (P.ribT > 0) {
+    P.ribT -= dt;
+    if (P.ribT > 0) setTxt($('msg'), 'RUN IT BACK  ' + Math.ceil(P.ribT) + 's');
+    else if ($('msg').textContent.indexOf('RUN IT BACK') === 0) setTxt($('msg'), '');
+  }
+  if (P.empT > 0) P.empT -= dt;
+}
 const abLeft = k => { const d = abSnap.d; return d && d[k] ? Math.max(0, d[k].cd - (performance.now() - abSnap.t0) / 1000) : 0; };
+
+// Nişangâhın baktığı nokta (en fazla range metre)
+function aimPoint(range) {
+  ray.setFromCamera({ x: 0, y: 0 }, cam); ray.far = range;
+  const h = MapGen.cast(ray);
+  return h ? h.point.clone() : cam.position.clone().addScaledVector(tmpV, range);
+}
+// Sabit hızlı, yerçekimli atış için hedefi vuran fırlatma açısı: {dir, t}
+function ballistic(o, T, v, g) {
+  const hx = T.x - o.x, hz = T.z - o.z, H = T.y - o.y, D = Math.hypot(hx, hz);
+  if (D < .05) { const l = Math.hypot(H, D) || 1; return { dir: [hx / l, H / l, hz / l], t: l / v }; }
+  const v2 = v * v, disc = v2 * v2 - g * (g * D * D + 2 * H * v2);
+  const th = disc >= 0 ? Math.atan((v2 - Math.sqrt(disc)) / (g * D)) : Math.atan(v2 / (g * D));
+  const c = Math.cos(th);
+  return { dir: [hx / D * c, Math.sin(th), hz / D * c], t: D / (v * c) };
+}
+const aimT = Object.create(null);
 
 function useAbility(slot) {
   if (!playing || buyOpen || escOpen) return;
@@ -765,6 +909,17 @@ function useAbility(slot) {
   if (!P.alive && !(P.agent === 'clove' && slot === 'E')) return;
   cam.getWorldDirection(tmpV);
   const d = { slot, cid: ++castId, ox: P.pos.x, oy: def.kind === 'proj' ? P.pos.y + 1.6 : P.pos.y, oz: P.pos.z, dx: tmpV.x, dy: tmpV.y, dz: tmpV.z };
+  if (def.kind === 'proj') {                     // atılan yetenek nişan noktasına gider
+    const o = { x: d.ox, y: d.oy, z: d.oz }, T = aimPoint(def.proj.speed * def.proj.fuse);
+    const b = ballistic(o, T, def.proj.speed, def.proj.grav);
+    d.dx = b.dir[0]; d.dy = b.dir[1]; d.dz = b.dir[2]; aimT[d.cid] = b.t;
+  }
+  if (def.kind === 'wall') {                     // duvar nişan noktasındaki zemine kurulur
+    const T = aimPoint(30);
+    ray.set(new THREE.Vector3(T.x, T.y + .6, T.z), new THREE.Vector3(0, -1, 0)); ray.far = 20;
+    const g = MapGen.cast(ray);
+    d.tx = T.x; d.ty = g ? g.point.y : T.y; d.tz = T.z;
+  }
   if (def.kind === 'place') {
     ray.setFromCamera({ x: 0, y: 0 }, cam); ray.far = def.range;
     const h = MapGen.cast(ray);
@@ -795,22 +950,29 @@ function onAbility(ev) {
   const mine = ev.caster === myId;
   PA.audio.ability(ev.aid, mine ? 1 : Math.max(.1, 1 - Math.hypot(ev.ox - P.pos.x, ev.oz - P.pos.z) / 45));
   if (mine) applySelf(ev, def);
+  abilityFx(ev, def, mine);
   if (ev.kind === 'proj') {
     const pr = def.proj;
     const m = new THREE.Mesh(new THREE.SphereGeometry(.12, 8, 6), new THREE.MeshBasicMaterial({ color: AGENTS[ev.agent].color }));
     m.position.set(ev.ox, ev.oy, ev.oz); scene.add(m);
-    projs[ev.id] = { m, pr, mine, age: 0, sent: false, vx: ev.dx * pr.speed, vy: ev.dy * pr.speed, vz: ev.dz * pr.speed };
+    projs[ev.id] = { m, pr, mine, age: 0, sent: false, tt: mine && aimT[ev.client] ? aimT[ev.client] : 0, vx: ev.dx * pr.speed, vy: ev.dy * pr.speed, vz: ev.dz * pr.speed };
   } else if (ev.kind === 'wall') {
     const g = ev.geo, z = def.zone;
     let m;
-    if (z.type === 'firewall') {
-      const dx = g.x1 - g.x0, dz = g.z1 - g.z0;
-      m = new THREE.Mesh(new THREE.BoxGeometry(g.w, g.h, Math.hypot(dx, dz)), fxMat(ZCOL.firewall, .55));
+    if (z.type === 'firewall') {               // opak alev duvarı
+      const dx = g.x1 - g.x0, dz = g.z1 - g.z0, len = Math.hypot(dx, dz);
+      const tex = makeFlameTex(); tex.repeat.set(Math.max(1, len / 2.2), 1);
+      const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }); mat.userData.ownMap = true;
+      m = new THREE.Mesh(new THREE.BoxGeometry(g.w, g.h, len), mat);
       m.position.set((g.x0 + g.x1) / 2, g.y + g.h / 2, (g.z0 + g.z1) / 2);
       m.rotation.y = Math.atan2(dx, dz);
-      scene.add(m); zonesFx.push({ m, left: z.dur });
-    } else {
-      m = new THREE.Mesh(new THREE.BoxGeometry(g.x1 - g.x0, g.h, g.z1 - g.z0), fxMat(ZCOL.barrier, .5));
+      scene.add(m);
+      zonesFx.push({ m, left: z.dur, upd(zz, dt) { tex.offset.x += dt * .7; const v = .86 + .14 * Math.sin(performance.now() / 70); mat.color.setRGB(v, v, v); } });
+    } else {                                   // opak Sage duvarı (çarpışmalı)
+      const tex = makeCrystalTex(); tex.repeat.set(Math.max(1, ((g.x1 - g.x0) + (g.z1 - g.z0)) / 2.5), 1.5);
+      const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide }); mat.userData.ownMap = true;
+      m = new THREE.Mesh(new THREE.BoxGeometry(g.x1 - g.x0, g.h, g.z1 - g.z0), mat);
+      m.add(new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0xbfffe6 })));
       m.position.set((g.x0 + g.x1) / 2, g.y + g.h / 2, (g.z0 + g.z1) / 2);
       scene.add(m); m.updateMatrixWorld();
       const box = new THREE.Box3().setFromObject(m);
@@ -833,8 +995,9 @@ function onResolve(rs) {
     return;
   }
   const col = ZCOL[rs.type] || 0xffffff, r = rs.r || 3;
+  if (rs.type === 'smoke' || rs.type === 'ruse') { addSmoke(rs); return; }
   const geo = rs.type === 'fire' ? new THREE.CylinderGeometry(r, r, .3, 24) : new THREE.SphereGeometry(r, 18, 12);
-  const m = new THREE.Mesh(geo, fxMat(col, rs.type === 'smoke' ? .85 : .28));
+  const m = new THREE.Mesh(geo, fxMat(col, rs.type === 'fire' ? .6 : .28));
   m.position.set(rs.x, rs.y + (rs.type === 'fire' ? .15 : rs.type === 'smoke' ? r * .6 : r * .4), rs.z);
   scene.add(m); zonesFx.push({ m, left: rs.dur || 3 });
 }
@@ -847,7 +1010,7 @@ function updProjs(dt) {
       const prev = pos.clone();
       p.vy -= p.pr.grav * dt;
       pos.x += p.vx * dt; pos.y += p.vy * dt; pos.z += p.vz * dt;
-      let hit = p.age >= p.pr.fuse;
+      let hit = p.age >= (p.tt > 0 ? Math.min(p.pr.fuse, p.tt) : p.pr.fuse);
       const sh = MapGen.segHit(prev, pos);
       if (sh) { pos.copy(sh.point).addScaledVector(sh.normal, .12); hit = true; }
       else if (pos.y < MapGen.killY) { pos.copy(prev); hit = true; }
@@ -863,6 +1026,7 @@ function updProjs(dt) {
 function updAbFx(dt) {
   for (let i = zonesFx.length - 1; i >= 0; i--) {
     const z = zonesFx[i];
+    if (z.upd) z.upd(z, dt);
     if ((z.left -= dt) > 0) continue;
     if (z.dyn) MapGen.removeDyn(z.dyn);
     disposeObj(z.m); zonesFx.splice(i, 1);
@@ -1150,7 +1314,7 @@ const NET = quiet => {
     clearAbilityFx();
     plantState.active = false;
     P.alive = true; P.nde = false; P.hp = 100;
-    P.speedT = 0; P.dash = null; P.bladeT = 0;
+    P.speedT = 0; P.dash = null; P.bladeT = 0; P.ribT = 0; P.empT = 0;
     if (P.cur === 'blade') equip(P.primary || P.side);
     if (P.cur === 'spike') equip(P.primary || P.side);
     P.hasSpike = false; spikeSt.carrier = null; spikeSt.drop = null;     // taşıyıcıyı sunucu yeniden belirler ('spikeState')
@@ -1184,7 +1348,17 @@ const NET = quiet => {
     m.position.set(d.x, d.y + 1, d.z); scene.add(m); orbsFx[d.id] = { m, left: d.dur };
   });
   s.on('orbGone', d => removeOrb(d.id));
-  s.on('rib', d => { if (d.id === myId) { P.pos.set(d.x, d.y, d.z); P.vel.set(0, 0, 0); } });
+  s.on('rib', d => {
+    dropMark('rib' + d.id);
+    if (d.id === myId) {
+      fxBurst(P.pos.x, P.pos.y + 1, P.pos.z, 0xff8a33, 2, .45); P.ribT = 0;
+      P.pos.set(d.x, d.y, d.z); P.vel.set(0, 0, 0); if (d.hp != null) P.hp = d.hp;
+      fxBurst(d.x, d.y + 1, d.z, 0xffc24a, 2.5, .5); screenTint('#ff8a33', .4, .5);
+    } else if (remotes[d.id]) {
+      const r = remotes[d.id]; r.tp.set(d.x, d.y, d.z); r.g.position.copy(r.tp); r.init = true; r.hp = d.hp != null ? d.hp : r.hp;
+      fxBurst(d.x, d.y + 1, d.z, 0xffc24a, 2.5, .5);
+    }
+  });
   s.on('posFix', d => { P.pos.set(d.x, d.y, d.z); P.vel.set(0, 0, 0); });
   s.on('msg', m => feed(m));
   s.on('tick', d => {
@@ -1529,6 +1703,7 @@ function spectate(dt) {
   const k = Math.min(1, dt * 15);
   for (const r of Object.values(remotes)) {
     if (!r.init) continue;
+    if (r.hideT > 0 && (r.hideT -= dt) <= 0) r.g.visible = true;     // Reyna Dismiss bitti
     r.g.position.lerp(r.tp, k);
     r.g.rotation.y = r.yaw;
     const walking = r.alive && r.g.position.distanceTo(r.tp) > .1;
@@ -1586,6 +1761,7 @@ window.TestAPI = {
     SPIKE.animate(dt);
     updProjs(dt);
     updAbFx(dt);
+    updUltTimers(dt);
     if (P.bladeT > 0 && (P.bladeT -= dt) <= 0) equip(P.primary || P.side);
 
     if (muzzleT > 0 && (muzzleT -= dt) <= 0) muzzleLight.intensity = 0;
