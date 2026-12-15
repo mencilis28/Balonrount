@@ -7,7 +7,7 @@
      blocked(...)  : oyuncu AABB'si - üçgen kesişimi (Akenine-Möller SAT)      (duvar çarpışması)
    ===================================================================== */
 class TriGrid {
-  constructor(tris, count, cell) {
+  constructor(tris, count, cell, deferBuild) {
     this.t = tris; this.n = count;
     let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity, y0 = Infinity, y1 = -Infinity;
     for (let i = 0; i < count; i++) {
@@ -26,22 +26,39 @@ class TriGrid {
     this.x0 = x0; this.z0 = z0;
     this.nx = Math.max(1, Math.floor((x1 - x0) * this.inv) + 1);
     this.nz = Math.max(1, Math.floor((z1 - z0) * this.inv) + 1);
-    const nc = this.nx * this.nz, start = new Uint32Array(nc + 1);
-    const rng = this._r = new Int32Array(4);
-    // 1. geçiş: hücre başına üçgen sayısı
-    for (let i = 0; i < count; i++) {
+    const nc = this.nx * this.nz;
+    this.start = new Uint32Array(nc + 1); this._r = new Int32Array(4);
+    this.list = null; this.hitTri = -1;
+    if (!deferBuild) { this._count(0, count); this._prefix(); this._fill(0, count); this._done(); }
+  }
+
+  /* Kurulum üç parçalı geçiştir; buildAsync bunları tarayıcıya nefes aldırarak çalıştırır (düşük PC'de "sayfa yanıt vermiyor" olmasın) */
+  _count(a, b) {                                                 // 1. geçiş: hücre başına üçgen sayısı
+    const rng = this._r, start = this.start, nx = this.nx;
+    for (let i = a; i < b; i++) {
       this._range(i);
-      for (let cz = rng[2]; cz <= rng[3]; cz++) for (let cx = rng[0]; cx <= rng[1]; cx++) start[cz * this.nx + cx + 1]++;
+      for (let cz = rng[2]; cz <= rng[3]; cz++) for (let cx = rng[0]; cx <= rng[1]; cx++) start[cz * nx + cx + 1]++;
     }
+  }
+  _prefix() {
+    const nc = this.nx * this.nz, start = this.start;
     for (let i = 0; i < nc; i++) start[i + 1] += start[i];
-    // 2. geçiş: doldur
-    const list = new Uint32Array(start[nc]), cur = start.slice(0, nc);
-    for (let i = 0; i < count; i++) {
+    this.list = new Uint32Array(start[nc]); this._cur = start.slice(0, nc);
+  }
+  _fill(a, b) {                                                  // 2. geçiş: doldur
+    const rng = this._r, cur = this._cur, list = this.list, nx = this.nx;
+    for (let i = a; i < b; i++) {
       this._range(i);
-      for (let cz = rng[2]; cz <= rng[3]; cz++) for (let cx = rng[0]; cx <= rng[1]; cx++) list[cur[cz * this.nx + cx]++] = i;
+      for (let cz = rng[2]; cz <= rng[3]; cz++) for (let cx = rng[0]; cx <= rng[1]; cx++) list[cur[cz * nx + cx]++] = i;
     }
-    this.start = start; this.list = list;
-    this.hitTri = -1;
+  }
+  _done() { this._cur = null; this.hitTri = -1; }
+  static async buildAsync(tris, count, cell, wait) {
+    const g = new TriGrid(tris, count, cell, true), S = 150000;
+    for (let i = 0; i < count; i += S) { g._count(i, Math.min(count, i + S)); await wait(); }
+    g._prefix(); await wait();
+    for (let i = 0; i < count; i += S) { g._fill(i, Math.min(count, i + S)); await wait(); }
+    g._done(); return g;
   }
 
   _range(i) {

@@ -15,6 +15,7 @@ const ASCENT = {
   dracoPath: 'vendor/draco/',
   scale: 1,                    // GLB metre cinsinden; farklıysa burada ayarlanır (yalnızca bilgi: XZ ölçeklenmez, bkz. README)
   chunk: 32,                   // birleştirilmiş çizim parçası boyutu (m)
+  gridCell: 2,                 // çarpışma ızgarası hücre boyutu (m): küçük = sorgular (mermi/duvar) daha hızlı, kurulum biraz uzun
   minCollideSize: .8,          // bundan küçük (en büyük kenar) süs nesneleri çarpışmaya girmez
   mapCastsShadow: false,       // harita gölge atmasın (performans); karakterler haritaya gölge düşürür
   // Çarpışmaya girmeyen süs/ince nesneler (mesh/düğüm/malzeme adı)
@@ -84,8 +85,9 @@ const MapGen = {
       const draco = new THREE.DRACOLoader(); draco.setDecoderPath(ASCENT.dracoPath);
       const loader = new THREE.GLTFLoader(); loader.setDRACOLoader(draco);
       st('Harita indiriliyor…');
-      loader.load(ASCENT.url, g => { if (draco.dispose) draco.dispose(); resolve(g); },
-        xhr => { if (xhr && xhr.total) st('Harita indiriliyor… %' + Math.round(xhr.loaded / xhr.total * 100)); },
+      this.timings = {}; const T0 = performance.now();
+      loader.load(ASCENT.url, g => { this.timings.draco_ve_ayrıştırma = Math.round(performance.now() - (this._tDl || T0)); this.timings.indirme_ve_çözme_toplam = Math.round(performance.now() - T0); if (draco.dispose) draco.dispose(); resolve(g); },
+        xhr => { if (xhr && xhr.total) { st('Harita indiriliyor… %' + Math.round(xhr.loaded / xhr.total * 100)); if (xhr.loaded >= xhr.total && !this._tDl) { this._tDl = performance.now(); this.timings.indirme = Math.round(this._tDl - T0); st('Harita çözülüyor (Draco)…'); } } },
         err => { if (draco.dispose) draco.dispose(); reject(err && err.message ? err : new Error('GLB yüklenemedi: ' + ASCENT.url)); });
     }).then(gltf => this._process(gltf.scene, st)).then(() => { this.ready = true; this.failed = null; });
   },
@@ -107,27 +109,32 @@ const MapGen = {
 
   async _process(root, st) {
     const wait = () => new Promise(r => setTimeout(r, 0));
-    st('Harita işleniyor…'); await wait();
+    const TM = this.timings || (this.timings = {}); let tk = performance.now();
+    const lap = k => { const n = performance.now(); TM[k] = Math.round(n - tk); tk = n; };
+    st('Harita işleniyor…'); await wait(); tk = performance.now();
     root.updateMatrixWorld(true);
     const items = [], bb = new THREE.Box3(), size = new THREE.Vector3(), ctr = new THREE.Vector3();
     const CH = ASCENT.chunk, chunks = new Map();
     const fullName = o => { let s = '', p = o; for (let i = 0; p && i < 4; i++, p = p.parent) s += (p.name || '') + ' '; return s; };
     let skipped = 0;
-    root.traverse(o => {                                         // yalnızca statik mesh'ler (animasyon/skin yok)
-      if (!o.isMesh || !o.geometry || !o.geometry.attributes.position) return;
+    const meshes = []; root.traverse(o => { if (o.isMesh && o.geometry && o.geometry.attributes.position) meshes.push(o); });   // yalnızca statik mesh'ler (animasyon/skin yok)
+    for (let mi = 0; mi < meshes.length; mi++) {
+      if ((mi & 511) === 511) await wait();                      // her ~500 mesh'te bir tarayıcıya nefes aldır
+      const o = meshes[mi];
       const m = Array.isArray(o.material) ? o.material[0] : o.material;
-      if (!m || m.transparent || m.opacity < 1 || ASCENT.skip.test(m.name || '')) { skipped++; return; }
+      if (!m || m.transparent || m.opacity < 1 || ASCENT.skip.test(m.name || '')) { skipped++; continue; }
       const geo = o.geometry, pc = geo.attributes.position.count, ic = geo.index ? geo.index.count : pc;
-      if (!ic) return;
+      if (!ic) continue;
       bb.setFromObject(o); bb.getSize(size); bb.getCenter(ctr);
-      const nm = fullName(o) + (m.name || '');
-      const floor = ASCENT.floor.test(fullName(o));             // zemin parçaları her zaman çarpışır (malzeme adı 'Grass' vb. olsa da)
+      const fn = fullName(o), nm = fn + (m.name || '');
+      const floor = ASCENT.floor.test(fn);                       // zemin parçaları her zaman çarpışır (malzeme adı 'Grass' vb. olsa da)
       const collide = floor || (Math.max(size.x, size.y, size.z) >= ASCENT.minCollideSize && !ASCENT.noCollide.test(nm));
       const key = Math.floor(ctr.x / CH) + ',' + Math.floor(ctr.z / CH);
       let c = chunks.get(key); if (!c) chunks.set(key, c = { vc: 0, ic: 0, items: [] });
       const it = { o, m, pc, ic, collide, vo: c.vc, io: c.ic };
       c.vc += pc; c.ic += ic; c.items.push(it); items.push(it);
-    });
+    }
+    lap('mesh_tarama');
     if (!items.length) throw new Error('GLB içinde çizilebilir mesh bulunamadı');
     st('Geometri birleştiriliyor… (' + items.length + ' mesh)'); await wait();
 
@@ -137,18 +144,20 @@ const MapGen = {
       c.pos = new Float32Array(c.vc * 3); c.nor = new Float32Array(c.vc * 3); c.col = new Float32Array(c.vc * 3); c.idx = new Uint32Array(c.ic);
       for (const it of c.items) {
         const o = it.o, geo = o.geometry, pa = geo.attributes.position, na = geo.attributes.normal;
+        const pA = !pa.isInterleavedBufferAttribute && !pa.normalized && pa.itemSize === 3 ? pa.array : null;     // ham dizi hızlı yolu (getX çağrısı yok)
+        const nA = na && !na.isInterleavedBufferAttribute && !na.normalized && na.itemSize === 3 ? na.array : null;
         const e = o.matrixWorld.elements, det = o.matrixWorld.determinant();
         const col = it.m.color; let r = col.r, g = col.g, b = col.b;
         if (r > .98 && g > .98 && b > .98 && !it.m.map) r = g = b = .55;      // paletli beyaz malzemeler gri
         for (let v = 0; v < it.pc; v++) {
-          const x = pa.getX(v), y = pa.getY(v), z = pa.getZ(v), k = (it.vo + v) * 3;
+          const x = pA ? pA[v * 3] : pa.getX(v), y = pA ? pA[v * 3 + 1] : pa.getY(v), z = pA ? pA[v * 3 + 2] : pa.getZ(v), k = (it.vo + v) * 3;
           c.pos[k] = e[0] * x + e[4] * y + e[8] * z + e[12];
           c.pos[k + 1] = e[1] * x + e[5] * y + e[9] * z + e[13];
           c.pos[k + 2] = e[2] * x + e[6] * y + e[10] * z + e[14];
           if (na) {                                               // normal: ters devrik matrisin 3x3'ü yerine ölçek-güvenli yaklaşım
-            const nx = na.getX(v), ny = na.getY(v), nz = na.getZ(v);
+            const nx = nA ? nA[v * 3] : na.getX(v), ny = nA ? nA[v * 3 + 1] : na.getY(v), nz = nA ? nA[v * 3 + 2] : na.getZ(v);
             let X = e[0] * nx + e[4] * ny + e[8] * nz, Y = e[1] * nx + e[5] * ny + e[9] * nz, Z = e[2] * nx + e[6] * ny + e[10] * nz;
-            const l = Math.hypot(X, Y, Z) || 1; if (det < 0) { X = -X; Y = -Y; Z = -Z; }
+            const l = Math.sqrt(X * X + Y * Y + Z * Z) || 1; if (det < 0) { X = -X; Y = -Y; Z = -Z; }
             c.nor[k] = X / l; c.nor[k + 1] = Y / l; c.nor[k + 2] = Z / l;
           } else { c.nor[k + 1] = 1; }
           c.col[k] = r; c.col[k + 1] = g; c.col[k + 2] = b;
@@ -164,7 +173,8 @@ const MapGen = {
       chunkList.push(c);
       st('Geometri birleştiriliyor… %' + Math.round(chunkList.length / chunks.size * 100)); await wait();   // sayfa donmasın
     }
-    st('Çarpışma üçgenleri hazırlanıyor…'); await wait();
+    lap('geometri_birleştirme');
+    st('Çarpışma üçgenleri hazırlanıyor…'); await wait(); tk = performance.now();
 
     // 2) Çarpışma üçgenleri (dünya uzayı)
     const T = new Float32Array(collTris * 9); let tn = 0, sinceYield = 0;
@@ -183,6 +193,7 @@ const MapGen = {
       if (sinceYield > 150000) { sinceYield = 0; st('Çarpışma üçgenleri hazırlanıyor… %' + Math.round(tn / Math.max(1, collTris) * 100)); await wait(); }
     }
 
+    lap('çarpışma_üçgenleri');
     // 3) Three mesh'leri
     const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
     this.chunkMat = mat;
@@ -197,16 +208,21 @@ const MapGen = {
     }
     this.scene.add(group); this.group = group;
     root.traverse(o => { if (o.isMesh && o.geometry) o.geometry.dispose(); });     // kaynak geometriler artık gerekmiyor
-    st('Çarpışma ızgarası kuruluyor…'); await wait();
-    this._finish(T, tn, null);
+    lap('three_mesh_oluşturma');
+    st('Çarpışma ızgarası kuruluyor…'); await wait(); tk = performance.now();
+    const grid = await TriGrid.buildAsync(T, tn, ASCENT.gridCell, wait);   // parçalı kurulum: sayfa donmaz
+    lap('çarpışma_ızgarası');
+    this._finish(T, tn, grid);
+    lap('spawn_ve_hizalama');
+    console.log('[Ascent] süreler (ms):', JSON.stringify(TM));
     console.log('[Ascent] mesh:', items.length, 'atlanan:', skipped, 'chunk:', chunkList.length, 'çarpışma üçgeni:', tn,
       'sınır X', this.bounds.x0.toFixed(1), this.bounds.x1.toFixed(1), 'Z', this.bounds.z0.toFixed(1), this.bounds.z1.toFixed(1), 'Y-kayması', this.offY.toFixed(2));
   },
 
   // Izgara + hizalama + spawn/site/minimap hazırlığı
-  _finish(T, n, _) {
+  _finish(T, n, grid) {
     this.tris = T; this.nTris = n;
-    this.grid = new TriGrid(T, n, 4);
+    this.grid = grid || new TriGrid(T, n, ASCENT.gridCell);
     const gr = this.grid;
     // Y hizalama: saldıran spawn merkezinde zemin y = 0 olsun
     const A = ASCENT.A, pa = A.pts[Math.floor(A.pts.length / 2)];
@@ -220,7 +236,6 @@ const MapGen = {
     this.killY = gr.minY - 25;
     this._resolveSpawns();
     this._addBeacons();
-    this._minimapData();
   },
 
   /* ---------- Spawn / bot / site ---------- */
@@ -352,26 +367,6 @@ const MapGen = {
       if (m === dl) p.x = box.min.x - rr - .02; else if (m === dr) p.x = box.max.x + rr + .02; else if (m === dt) p.z = box.min.z - rr - .02; else p.z = box.max.z + rr + .02;
     }
   },
-  setBarriers(on) { this.barrierMeshes.forEach(b => b.visible = on); this.active = on; },
+  setBarriers(on) { this.barrierMeshes.forEach(b => b.visible = on); this.active = on; }
 
-  /* ---------- Mini harita verisi: yukarıdan görünüm (yükseklik bantları + duvar çizgileri) ---------- */
-  _minimapData() {
-    // Her üçgen için bant numarası (Int8Array): >=0 yatay yüzey bandı, -1 çizilmeyecek. Dikey yüzeyler ayrı listede.
-    const T = this.tris, n = this.nTris, LO = -10, HI = 22, B = 16;
-    const band = new Int8Array(n).fill(-1), walls = [];
-    for (let i = 0; i < n; i++) {
-      const o = i * 9;
-      const e1x = T[o + 3] - T[o], e1y = T[o + 4] - T[o + 1], e1z = T[o + 5] - T[o + 2], e2x = T[o + 6] - T[o], e2y = T[o + 7] - T[o + 1], e2z = T[o + 8] - T[o + 2];
-      const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x, len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
-      const up = Math.abs(ny) / len;
-      if (up > .6) {                                              // yatay yüzey: yüksekliğe göre bant
-        const cy = (T[o + 1] + T[o + 4] + T[o + 7]) / 3;
-        band[i] = Math.max(0, Math.min(B - 1, Math.floor((cy - LO) / (HI - LO) * B)));
-      } else if (up < .25) {                                      // dikey yüzey: en uzun XZ kenarı çizgi olur
-        const ymin = Math.min(T[o + 1], T[o + 4], T[o + 7]), ymax = Math.max(T[o + 1], T[o + 4], T[o + 7]);
-        if (ymax - ymin >= 1.2) walls.push(i);
-      }
-    }
-    this.mm = { band, walls, LO, HI, B };
-  }
 };

@@ -14,7 +14,12 @@ const { AGENTS, AGENT_IDS, AbilityState, ABIL } = require('./public/js/agents.js
 const app = express();
 const srv = http.createServer(app);
 const io = new Server(srv);
-app.use(express.static(path.join(__dirname, 'public')));
+app.use(express.static(path.join(__dirname, 'public'), {
+  setHeaders(res, fp) {                       // 12 MB'lık harita ve kütüphaneler 7 gün önbellekte kalır (her açılışta yeniden inmez); kod dosyaları her seferinde doğrulanır
+    if (/[\\/](models|vendor)[\\/]/.test(fp)) res.setHeader('Cache-Control', 'public, max-age=604800');
+    else res.setHeader('Cache-Control', 'no-cache');
+  }
+}));
 
 const rooms = Object.create(null);          // 'constructor' gibi anahtarlar oda sayılmasın
 const dict = () => Object.create(null);

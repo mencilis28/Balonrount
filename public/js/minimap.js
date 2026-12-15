@@ -13,7 +13,7 @@ const Minimap = {
      Zaman dilimlere bölündüğü için sayfa donmaz. st(metin): isteğe bağlı ilerleme bildirimi. */
   async init(canvas, st) {
     this.cv = canvas; canvas.width = canvas.height = this.size; this.cx = canvas.getContext('2d');
-    const b = this.b = MapGen.bounds, S = this.S, mm = MapGen.mm, T = MapGen.tris, n = MapGen.nTris | 0;
+    const b = this.b = MapGen.bounds, S = this.S, T = MapGen.tris, n = MapGen.nTris | 0, B = 16, LO = -10, HI = 22;
     const w = Math.ceil((b.x1 - b.x0) * S), h = Math.ceil((b.z1 - b.z0) * S);
     const bg = document.createElement('canvas'); bg.width = w; bg.height = h;
     const g = bg.getContext('2d'), X = x => (x - b.x0) * S, Z = z => (z - b.z0) * S;
@@ -22,12 +22,20 @@ const Minimap = {
     let last = performance.now();
     const slice = async (msg) => { if (performance.now() - last > 40) { if (st) st(msg); await wait(); last = performance.now(); } };   // ~40 ms'de bir nefes aldır
 
-    if (mm && T && mm.band) {
-      const px = new Uint8Array(w * h), WALL = 255, x0 = b.x0, z0 = b.z0, band = mm.band;
+    if (T && n) {
+      const px = new Uint8Array(w * h), WALL = 255, x0 = b.x0, z0 = b.z0, walls = [];
       // 1) yatay yüzeyler: piksel başına en yüksek bant (değer = bant + 1)
       for (let i = 0; i < n; i++) {
-        const k = band[i]; if (k < 0) continue;
-        const v = k + 1, o = i * 9;
+        const o = i * 9;
+        const e1x = T[o + 3] - T[o], e1y = T[o + 4] - T[o + 1], e1z = T[o + 5] - T[o + 2], e2x = T[o + 6] - T[o], e2y = T[o + 7] - T[o + 1], e2z = T[o + 8] - T[o + 2];
+        const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x, up = Math.abs(ny) / (Math.sqrt(nx * nx + ny * ny + nz * nz) || 1);
+        if (up < .6) {                                            // yatay değil: dikey yüzeyse duvar adayı (en az 1.2 m yüksek)
+          if (up < .25 && Math.max(T[o + 1], T[o + 4], T[o + 7]) - Math.min(T[o + 1], T[o + 4], T[o + 7]) >= 1.2) walls.push(i);
+          if ((i & 8191) === 0) await slice('Mini harita çiziliyor… %' + Math.round(i / n * 80));
+          continue;
+        }
+        const k = Math.max(0, Math.min(B - 1, Math.floor(((T[o + 1] + T[o + 4] + T[o + 7]) / 3 - LO) / (HI - LO) * B)));
+        const v = k + 1;
         const ax = (T[o] - x0) * S, az = (T[o + 2] - z0) * S, bx = (T[o + 3] - x0) * S, bz = (T[o + 5] - z0) * S, cx = (T[o + 6] - x0) * S, cz = (T[o + 8] - z0) * S;
         const ix0 = Math.max(0, Math.floor(Math.min(ax, bx, cx))), ix1 = Math.min(w - 1, Math.floor(Math.max(ax, bx, cx)));
         const iz0 = Math.max(0, Math.floor(Math.min(az, bz, cz))), iz1 = Math.min(h - 1, Math.floor(Math.max(az, bz, cz)));
@@ -46,7 +54,7 @@ const Minimap = {
         if ((i & 8191) === 0) await slice('Mini harita çiziliyor… %' + Math.round(i / n * 80));
       }
       // 2) dikey yüzeyler: en uzun XZ kenarı ~1 piksellik çizgi (üstte)
-      const wl = mm.walls;
+      const wl = walls;
       for (let q = 0; q < wl.length; q++) {
         const o = wl[q] * 9; let bi = 0, bl = -1;
         for (let e = 0; e < 3; e++) {
@@ -65,7 +73,7 @@ const Minimap = {
         if ((q & 8191) === 0) await slice('Mini harita çiziliyor… %' + (80 + Math.round(q / wl.length * 20)));
       }
       // 3) piksel dizisi -> canvas (tek seferde)
-      const lut = new Uint8Array(256 * 3), B = mm.B;
+      const lut = new Uint8Array(256 * 3);
       lut[0] = 12; lut[1] = 20; lut[2] = 28;
       for (let k = 0; k < B; k++) { const v = Math.round(34 + k / (B - 1) * 96); lut[(k + 1) * 3] = v - 6; lut[(k + 1) * 3 + 1] = v; lut[(k + 1) * 3 + 2] = v + 8; }
       lut[WALL * 3] = 0xc9; lut[WALL * 3 + 1] = 0xd4; lut[WALL * 3 + 2] = 0xdf;
