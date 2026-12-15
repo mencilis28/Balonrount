@@ -185,3 +185,13 @@ input{padding:11px;background:#1f2933;border:1px solid #ff4655;color:#fff;text-a
 #clickHint b{display:block;font-size:26px;letter-spacing:3px;color:#ff4655;animation:brpulse 1.2s infinite}
 #clickHint span{display:block;margin-top:6px;font-size:12px;font-weight:400;opacity:.85}
 @keyframes brpulse{50%{opacity:.45}}
+
+/* ---- Reklam alanları (sadece ana menüde görünür; menü gizlenince reklamlar da gizlenir) ---- */
+.adslot{display:flex;align-items:center;justify-content:center;flex:0 0 auto;overflow:hidden;background:#0b121b;border:1px solid #ffffff14}
+.ad-top{width:728px;max-width:100%;height:90px;margin-bottom:4px}
+/* 160x600 yan banner: sağ kenarda, dikey ortalı */
+.ad-side{position:fixed;right:12px;top:50%;transform:translateY(-50%);width:160px;height:600px;z-index:6}
+/* Dar ekranda (telefon) 728 geniş banner ve yan banner sığmaz */
+@media (max-width:760px){.ad-top{display:none}}
+@media (max-width:1240px){.ad-side{display:none}}
+@media (max-height:660px){.ad-side{display:none}}
