@@ -26,8 +26,9 @@ MapGen.build(scene);
 SPIKE.init(scene);
 
 // Ascent GLB (Draco) haritasını yükle; bitene kadar yükleme ekranı. Hata olursa düz zeminli yedek harita.
-function onMapReady() {
-  Minimap.init($('mm'));
+async function onMapReady() {
+  try { await Minimap.init($('mm'), t => { const m = $('mapMsg'); if (m) m.textContent = t; }); }   // mini harita zaman dilimli çizilir (sayfa donmaz)
+  catch (e) { console.error('[Minimap] çizilemedi:', e); }
   const el = $('mapLoad'); if (el) el.classList.add('hide');
   if (MapGen.failed) { const e = $('err'); if (e) e.textContent = 'Harita yüklenemedi (' + MapGen.failed + ') — düz zeminli yedek harita kullanılıyor.'; }
 }

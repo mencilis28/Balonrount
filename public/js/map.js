@@ -162,11 +162,12 @@ const MapGen = {
         if (it.collide) collTris += it.ic / 3;
       }
       chunkList.push(c);
+      st('Geometri birleştiriliyor… %' + Math.round(chunkList.length / chunks.size * 100)); await wait();   // sayfa donmasın
     }
-    st('Çarpışma ızgarası kuruluyor…'); await wait();
+    st('Çarpışma üçgenleri hazırlanıyor…'); await wait();
 
     // 2) Çarpışma üçgenleri (dünya uzayı)
-    const T = new Float32Array(collTris * 9); let tn = 0;
+    const T = new Float32Array(collTris * 9); let tn = 0, sinceYield = 0;
     for (const c of chunkList) for (const it of c.items) {
       if (!it.collide) continue;
       for (let i = 0; i < it.ic; i += 3) {
@@ -178,6 +179,8 @@ const MapGen = {
         T[o] = p[a]; T[o + 1] = p[a + 1]; T[o + 2] = p[a + 2]; T[o + 3] = p[b]; T[o + 4] = p[b + 1]; T[o + 5] = p[b + 2]; T[o + 6] = p[d]; T[o + 7] = p[d + 1]; T[o + 8] = p[d + 2];
         tn++;
       }
+      sinceYield += it.ic / 3;                                   // ~150 bin üçgende bir tarayıcıya nefes aldır ("sayfa yanıt vermiyor" önlemi)
+      if (sinceYield > 150000) { sinceYield = 0; st('Çarpışma üçgenleri hazırlanıyor… %' + Math.round(tn / Math.max(1, collTris) * 100)); await wait(); }
     }
 
     // 3) Three mesh'leri
@@ -194,6 +197,7 @@ const MapGen = {
     }
     this.scene.add(group); this.group = group;
     root.traverse(o => { if (o.isMesh && o.geometry) o.geometry.dispose(); });     // kaynak geometriler artık gerekmiyor
+    st('Çarpışma ızgarası kuruluyor…'); await wait();
     this._finish(T, tn, null);
     console.log('[Ascent] mesh:', items.length, 'atlanan:', skipped, 'chunk:', chunkList.length, 'çarpışma üçgeni:', tn,
       'sınır X', this.bounds.x0.toFixed(1), this.bounds.x1.toFixed(1), 'Z', this.bounds.z0.toFixed(1), this.bounds.z1.toFixed(1), 'Y-kayması', this.offY.toFixed(2));
@@ -352,21 +356,22 @@ const MapGen = {
 
   /* ---------- Mini harita verisi: yukarıdan görünüm (yükseklik bantları + duvar çizgileri) ---------- */
   _minimapData() {
+    // Her üçgen için bant numarası (Int8Array): >=0 yatay yüzey bandı, -1 çizilmeyecek. Dikey yüzeyler ayrı listede.
     const T = this.tris, n = this.nTris, LO = -10, HI = 22, B = 16;
-    const bands = Array.from({ length: B }, () => []), walls = [];
+    const band = new Int8Array(n).fill(-1), walls = [];
     for (let i = 0; i < n; i++) {
       const o = i * 9;
       const e1x = T[o + 3] - T[o], e1y = T[o + 4] - T[o + 1], e1z = T[o + 5] - T[o + 2], e2x = T[o + 6] - T[o], e2y = T[o + 7] - T[o + 1], e2z = T[o + 8] - T[o + 2];
       const nx = e1y * e2z - e1z * e2y, ny = e1z * e2x - e1x * e2z, nz = e1x * e2y - e1y * e2x, len = Math.sqrt(nx * nx + ny * ny + nz * nz) || 1;
       const up = Math.abs(ny) / len;
       if (up > .6) {                                              // yatay yüzey: yüksekliğe göre bant
-        const cy = (T[o + 1] + T[o + 4] + T[o + 7]) / 3, k = Math.max(0, Math.min(B - 1, Math.floor((cy - LO) / (HI - LO) * B)));
-        bands[k].push(i);
+        const cy = (T[o + 1] + T[o + 4] + T[o + 7]) / 3;
+        band[i] = Math.max(0, Math.min(B - 1, Math.floor((cy - LO) / (HI - LO) * B)));
       } else if (up < .25) {                                      // dikey yüzey: en uzun XZ kenarı çizgi olur
         const ymin = Math.min(T[o + 1], T[o + 4], T[o + 7]), ymax = Math.max(T[o + 1], T[o + 4], T[o + 7]);
         if (ymax - ymin >= 1.2) walls.push(i);
       }
     }
-    this.mm = { bands, walls, LO, HI, B };
+    this.mm = { band, walls, LO, HI, B };
   }
 };

@@ -1,44 +1,77 @@
 /* =====================================================================
    minimap.js — Dönen mini harita (oyuncu hep yukarı bakar)
    Statik katman (Ascent GLB'den: yükseklik bantları, duvarlar, site'lar) bir kez çizilir; her karede yalnızca
-   döndürülüp kırpılarak çizilir. Dışa açık API: Minimap.init(canvas), Minimap.draw(state)
+   döndürülüp kırpılarak çizilir. Dışa açık API: await Minimap.init(canvas, ilerlemeFn?), Minimap.draw(state)
    state = { x, z, yaw, allies:[{x,z}], enemies:[{x,z}], spike:{x,z}|null, drop:{x,z}|null }
    ===================================================================== */
 const Minimap = {
   size: 170, range: 34, cv: null, cx: null, bg: null, S: 3, b: null,
 
-  init(canvas) {
+  /* Statik katmanı bir kez üretir. Eskiden her yatay üçgen tek bir dev canvas yoluna ekleniyordu
+     (yüz binlerce alt yol → saniyelerce donma). Şimdi üçgenler doğrudan bir piksel dizisine (yükseklik bandı,
+     en yüksek bant kazanır) çizilir, duvarlar çizgi olarak aynı diziye işlenir ve tek seferde canvas'a basılır.
+     Zaman dilimlere bölündüğü için sayfa donmaz. st(metin): isteğe bağlı ilerleme bildirimi. */
+  async init(canvas, st) {
     this.cv = canvas; canvas.width = canvas.height = this.size; this.cx = canvas.getContext('2d');
-    const b = this.b = MapGen.bounds, S = this.S, mm = MapGen.mm, T = MapGen.tris;
+    const b = this.b = MapGen.bounds, S = this.S, mm = MapGen.mm, T = MapGen.tris, n = MapGen.nTris | 0;
     const w = Math.ceil((b.x1 - b.x0) * S), h = Math.ceil((b.z1 - b.z0) * S);
     const bg = document.createElement('canvas'); bg.width = w; bg.height = h;
     const g = bg.getContext('2d'), X = x => (x - b.x0) * S, Z = z => (z - b.z0) * S;
     g.fillStyle = '#0c141c'; g.fillRect(0, 0, w, h);
-    if (mm && T) {
-      // 1) yatay yüzeyler: alçaktan yükseğe bantlar (yüksek yüzey alttakini örter → binalar dolu blok görünür)
-      for (let k = 0; k < mm.B; k++) {
-        const list = mm.bands[k]; if (!list.length) continue;
-        const f = k / (mm.B - 1), v = Math.round(34 + f * 96);
-        g.fillStyle = 'rgb(' + (v - 6) + ',' + v + ',' + (v + 8) + ')';
-        g.beginPath();
-        for (let q = 0; q < list.length; q++) {
-          const o = list[q] * 9;
-          g.moveTo(X(T[o]), Z(T[o + 2])); g.lineTo(X(T[o + 3]), Z(T[o + 5])); g.lineTo(X(T[o + 6]), Z(T[o + 8])); g.closePath();
+    const wait = () => new Promise(r => setTimeout(r, 0));
+    let last = performance.now();
+    const slice = async (msg) => { if (performance.now() - last > 40) { if (st) st(msg); await wait(); last = performance.now(); } };   // ~40 ms'de bir nefes aldır
+
+    if (mm && T && mm.band) {
+      const px = new Uint8Array(w * h), WALL = 255, x0 = b.x0, z0 = b.z0, band = mm.band;
+      // 1) yatay yüzeyler: piksel başına en yüksek bant (değer = bant + 1)
+      for (let i = 0; i < n; i++) {
+        const k = band[i]; if (k < 0) continue;
+        const v = k + 1, o = i * 9;
+        const ax = (T[o] - x0) * S, az = (T[o + 2] - z0) * S, bx = (T[o + 3] - x0) * S, bz = (T[o + 5] - z0) * S, cx = (T[o + 6] - x0) * S, cz = (T[o + 8] - z0) * S;
+        const ix0 = Math.max(0, Math.floor(Math.min(ax, bx, cx))), ix1 = Math.min(w - 1, Math.floor(Math.max(ax, bx, cx)));
+        const iz0 = Math.max(0, Math.floor(Math.min(az, bz, cz))), iz1 = Math.min(h - 1, Math.floor(Math.max(az, bz, cz)));
+        if (ix1 < ix0 || iz1 < iz0) continue;
+        if (ix1 === ix0 && iz1 === iz0) { const q = iz0 * w + ix0; if (px[q] < v) px[q] = v; continue; }   // piksel altı üçgen
+        const den = (bz - cz) * (ax - cx) + (cx - bx) * (az - cz);
+        if (den > -1e-9 && den < 1e-9) continue;
+        const id = 1 / den, A1 = (bz - cz) * id, B1 = (cx - bx) * id, A2 = (cz - az) * id, B2 = (ax - cx) * id;
+        for (let zz = iz0; zz <= iz1; zz++) {
+          const dz = zz + .5 - cz, row = zz * w;
+          for (let xx = ix0; xx <= ix1; xx++) {
+            const dx = xx + .5 - cx, l1 = A1 * dx + B1 * dz, l2 = A2 * dx + B2 * dz, l3 = 1 - l1 - l2;
+            if (l1 >= -1e-4 && l2 >= -1e-4 && l3 >= -1e-4 && px[row + xx] < v) px[row + xx] = v;
+          }
         }
-        g.fill();
+        if ((i & 8191) === 0) await slice('Mini harita çiziliyor… %' + Math.round(i / n * 80));
       }
-      // 2) dikey yüzeyler: duvar çizgileri
-      g.strokeStyle = '#c9d4df'; g.lineWidth = Math.max(1, S * .35); g.beginPath();
-      for (let q = 0; q < mm.walls.length; q++) {
-        const o = mm.walls[q] * 9; let bi = 0, bl = -1;
+      // 2) dikey yüzeyler: en uzun XZ kenarı ~1 piksellik çizgi (üstte)
+      const wl = mm.walls;
+      for (let q = 0; q < wl.length; q++) {
+        const o = wl[q] * 9; let bi = 0, bl = -1;
         for (let e = 0; e < 3; e++) {
           const i0 = o + e * 3, i1 = o + ((e + 1) % 3) * 3, l = Math.hypot(T[i1] - T[i0], T[i1 + 2] - T[i0 + 2]);
           if (l > bl) { bl = l; bi = e; }
         }
-        const i0 = o + bi * 3, i1 = o + ((bi + 1) % 3) * 3;
-        if (bl > .3) { g.moveTo(X(T[i0]), Z(T[i0 + 2])); g.lineTo(X(T[i1]), Z(T[i1 + 2])); }
+        if (bl > .3) {
+          const i0 = o + bi * 3, i1 = o + ((bi + 1) % 3) * 3;
+          const ax = X(T[i0]), az = Z(T[i0 + 2]), bx = X(T[i1]), bz = Z(T[i1 + 2]);
+          const steps = Math.max(1, Math.ceil(Math.max(Math.abs(bx - ax), Math.abs(bz - az))));
+          for (let s = 0; s <= steps; s++) {
+            const xx = Math.floor(ax + (bx - ax) * s / steps), zz = Math.floor(az + (bz - az) * s / steps);
+            if (xx >= 0 && xx < w && zz >= 0 && zz < h) px[zz * w + xx] = WALL;
+          }
+        }
+        if ((q & 8191) === 0) await slice('Mini harita çiziliyor… %' + (80 + Math.round(q / wl.length * 20)));
       }
-      g.stroke();
+      // 3) piksel dizisi -> canvas (tek seferde)
+      const lut = new Uint8Array(256 * 3), B = mm.B;
+      lut[0] = 12; lut[1] = 20; lut[2] = 28;
+      for (let k = 0; k < B; k++) { const v = Math.round(34 + k / (B - 1) * 96); lut[(k + 1) * 3] = v - 6; lut[(k + 1) * 3 + 1] = v; lut[(k + 1) * 3 + 2] = v + 8; }
+      lut[WALL * 3] = 0xc9; lut[WALL * 3 + 1] = 0xd4; lut[WALL * 3 + 2] = 0xdf;
+      const img = g.createImageData(w, h), d = img.data;
+      for (let q = 0, o = 0; q < px.length; q++, o += 4) { const c = px[q] * 3; d[o] = lut[c]; d[o + 1] = lut[c + 1]; d[o + 2] = lut[c + 2]; d[o + 3] = 255; }
+      g.putImageData(img, 0, 0);
     }
     g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = 'bold 28px Arial';
     for (const k of ['A', 'B']) {                                // site'lar: renkli çerçeve + harf
