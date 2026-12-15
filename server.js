@@ -180,7 +180,7 @@ function onDeath(r, t, killer, meta) {
   // Phoenix — Run It Back: ölüm yerine işarete dön
   const rib = t.st.rib;
   if (rib && rib.until > now()) {
-    t.st.rib = null; t.hp = rib.hp; t.x = rib.x; t.y = rib.y; t.z = rib.z; t.free = true; t.ignorePos = now() + .6;
+    t.st.rib = null; t.hp = rib.hp; t.x = rib.x; t.y = rib.y; t.z = rib.z; t.free = true;
     emit(r, 'rib', { id: t.id, x: rib.x, y: rib.y, z: rib.z, hp: t.hp });
     r.dirty.add(t.id);
     return;
@@ -301,7 +301,7 @@ function liveTick(r, t) {
     if (st.heal) { if (st.heal.until < t) st.heal = null; else heal(r, p, st.heal.rate * DT); }
     if (st.decay) { if (st.decay.until < t) st.decay = null; else damage(r, p, st.decay.rate * DT, r.players[st.decay.by], { nonLethal: true, w: 'ability' }); }
     if (st.rib && st.rib.until < t && p.hp > 0) {                 // süre bitti: işarete dön
-      const rb = st.rib; st.rib = null; p.x = rb.x; p.y = rb.y; p.z = rb.z; p.free = true; p.ignorePos = now() + .6;
+      const rb = st.rib; st.rib = null; p.x = rb.x; p.y = rb.y; p.z = rb.z; p.free = true;
       emit(r, 'rib', { id: p.id, x: rb.x, y: rb.y, z: rb.z, hp: p.hp });
     }
     if (p.nde && p.nde.until < t) { p.nde = null; emit(r, 'ndeEnd', { id: p.id }); checkElimination(r); }
@@ -396,13 +396,6 @@ function castAbility(r, p, d) {
     extra.tx = tp[0]; extra.ty = tp[1]; extra.tz = tp[2];
   }
 
-  if (def.kind === 'wall') {                                      // duvar: nişan noktasına (zemine) kurulur
-    let tp = [num(d.tx, o[0] + dir[0] * 6), num(d.ty, o[1]), num(d.tz, o[2] + dir[2] * 6)];
-    const dd = Math.hypot(tp[0] - o[0], tp[2] - o[2]);
-    if (dd > 30) { const k = 30 / dd; tp = [o[0] + (tp[0] - o[0]) * k, tp[1], o[2] + (tp[2] - o[2]) * k]; }
-    if (Math.abs(tp[1] - o[1]) > 8) tp[1] = o[1];
-    extra.tx = tp[0]; extra.ty = tp[1]; extra.tz = tp[2];
-  }
   p.ab.use(slot); refill(p); sendAb(p);
   if (orb) { r.orbs = r.orbs.filter(q => q !== orb); toP(p, 'orbGone', { id: orb.id }); }
 
@@ -602,7 +595,6 @@ io.on('connection', s => {
   on('pos', d => {
     const p = r && r.players[s.id];
     if (!p || !d || (p.hp <= 0 && !p.nde)) return;
-    if ((p.ignorePos || 0) > now()) return;      // ışınlanma sonrası eski konum paketlerini yoksay
     const cl = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
     const t = now(), nx = cl(num(d.x), -200, 200), ny = cl(num(d.y), -60, 80), nz = cl(num(d.z), -200, 200);   // harita dışı/aşırı değerler kırpılır
     // Canlı raundda makul hızı aşan konum reddedilir (ışınlanma / hız hilesi); buy/roundEnd serbest
